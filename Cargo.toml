@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/xhpc", "crates/xhpc-client", "crates/xhpc-config", "crates/xhpc-slurm"]
+default-members = ["crates/xhpc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+xhpc-client = { path = "crates/xhpc-client" }
+xhpc-config = { path = "crates/xhpc-config" }
+xhpc-slurm = { path = "crates/xhpc-slurm" }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+dirs = "6"
+dotenvy = "0.15"
+rustix = { version = "1", features = ["process"] }
+tempfile = "3"
+serde_json = "1"
+toml = "1"
+ring = "0.17"
+base64 = "0.22"
+globset = "0.4"
+hex = "0.4"
+sha2 = "0.10"
+schemars = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "key-ecdsa", "key-rsa", "key-encryption", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-dh", "hash-sha1"] }
+russh-sftp = "4"
+portable-pty = "0.9"
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+whoami = "1"
+rmcp = { version = "3", default-features = false, features = ["base64", "server", "macros", "schemars", "transport-io"] }
+axum = "0.8"
+askama = "0.14"
+open = { version = "5", features = ["shellexecute-on-windows"] }
+tray-icon = "0.28"
+tao = "0.38"
+widestring = "1"
+rfd = "0.15"
+interprocess = { version = "2.4", features = ["tokio"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures-util = "0.3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
