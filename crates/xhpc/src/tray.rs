@@ -294,19 +294,20 @@ impl Tray {
     }
 }
 
+// Win32 aligns all text following a tab in the menu's trailing column.
 fn login_label(connected: bool) -> &'static str {
     if connected {
-        "Login   Connected"
+        "Login\tConnected"
     } else {
-        "Login   Disconnected"
+        "Login\tDisconnected"
     }
 }
 
 fn dtn_label(connections: usize) -> String {
     match connections {
-        0 => "DTN   Disconnected".into(),
-        1 => "DTN   1 connection".into(),
-        n => format!("DTN   {n} connections"),
+        0 => "DTN\tDisconnected".into(),
+        1 => "DTN\t1 connection".into(),
+        n => format!("DTN\t{n} connections"),
     }
 }
 
