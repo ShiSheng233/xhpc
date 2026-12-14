@@ -22,6 +22,8 @@ fn request(local: &Path) -> Transfer {
         direction: Direction::Pull,
         local: local.to_str().unwrap().into(),
         remote: "~/note.txt".into(),
+        single_file: false,
+        max_file_bytes: None,
         include: Vec::new(),
         exclude: Vec::new(),
         dry_run: false,
@@ -351,6 +353,50 @@ impl server::Handler for Fixture {
             language_tag: String::new(),
         })
     }
+}
+
+#[tokio::test]
+async fn single_file_download_never_expands_a_directory_or_redirects_the_target() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let manager = Transfers::new(config(), &root.join("state"), None).unwrap();
+    let (client, server) = tokio::io::duplex(8192);
+    server::run(server, Fixture(root.clone())).await;
+    let session = SftpSession::new(client).await.unwrap();
+    let output = root.join("chosen");
+    let source = root.join("note.txt");
+    let mut input = request(&output);
+    input.single_file = true;
+    input.max_file_bytes = Some(6);
+    let job = Job::new(manager.0.dir.clone(), record(input));
+    let prepare = || {
+        manager
+            .0
+            .prepare(&job, &session, policy::Filters::new(&job.input).unwrap())
+    };
+    fs::create_dir(&source).unwrap();
+    assert!(
+        prepare()
+            .await
+            .err()
+            .unwrap()
+            .contains("single source file")
+    );
+    assert!(!output.exists());
+    fs::remove_dir(&source).unwrap();
+    fs::write(&source, b"sample").unwrap();
+    fs::create_dir(&output).unwrap();
+    assert!(prepare().await.err().unwrap().contains("local filename"));
+    assert!(!output.join("note.txt").exists());
+    fs::remove_dir(&output).unwrap();
+    fs::write(&output, b"before").unwrap();
+    fs::write(&source, b"changed").unwrap();
+    assert!(prepare().await.err().unwrap().contains("6-byte limit"));
+    assert_eq!(fs::read(&output).unwrap(), b"before");
+    fs::write(&source, b"sample").unwrap();
+    prepare().await.unwrap();
+    assert_eq!(fs::read(&output).unwrap(), b"sample");
+    session.close().await.unwrap();
 }
 
 #[tokio::test]

@@ -188,6 +188,8 @@ async fn transfer(
             local,
             remote,
             direction,
+            single_file: false,
+            max_file_bytes: None,
             dry_run,
             verify: args.verify,
             rsync: args.rsync,

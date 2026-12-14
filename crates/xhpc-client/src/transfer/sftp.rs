@@ -68,7 +68,13 @@ impl Plan {
             return Err("source must be a regular file or directory, not a link".into());
         }
         let directory = kind == Kind::Directory;
+        if directory && input.single_file {
+            return Err("expected a single source file".into());
+        }
         if !directory && (trailing_slash || target.stat(session).await? == Some(Kind::Directory)) {
+            if input.single_file && input.direction == Direction::Pull {
+                return Err("expected a local filename, not a directory".into());
+            }
             target.directory(session, false).await?;
             target = target.join(source.basename()?);
         }
@@ -165,6 +171,13 @@ impl Inner {
             let Kind::File(stamp) = kind else {
                 unreachable!()
             };
+            if let Some(limit) = job.input.max_file_bytes
+                && stamp.size > limit
+            {
+                return Err(format!(
+                    "File exceeds the {limit}-byte limit. Start a new transfer with CLI or MCP."
+                ));
+            }
             manifest.update([1]);
             manifest.update(stamp.size.to_be_bytes());
             manifest.update(stamp.seconds.to_be_bytes());

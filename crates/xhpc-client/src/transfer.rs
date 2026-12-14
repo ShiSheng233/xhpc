@@ -4,6 +4,8 @@ mod policy;
 mod rsync;
 mod sftp;
 
+pub use policy::preview_allowed;
+
 use crate::api::{Transfer, TransferAction, Transfers as Request};
 use crate::native::Connection;
 use files::{Location, Stamp};

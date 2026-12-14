@@ -167,7 +167,15 @@ fn blocked(part: &str) -> bool {
             | "runs"
             | "logs"
             | "node_modules"
-            | ".aws"
+    ) || lower.ends_with(".pyc")
+        || lower.ends_with(".pyo")
+        || credential(&lower)
+}
+
+fn credential(lower: &str) -> bool {
+    matches!(
+        lower,
+        ".aws"
             | ".config"
             | ".netrc"
             | ".git-credentials"
@@ -180,10 +188,13 @@ fn blocked(part: &str) -> bool {
             | ".credentials"
             | "secrets"
             | "secrets.json"
-    ) || lower.ends_with(".pyc")
-        || lower.ends_with(".pyo")
-        || lower.ends_with(".pem")
+    ) || lower.ends_with(".pem")
         || lower.ends_with(".key")
+}
+
+pub fn preview_allowed(path: &str) -> bool {
+    !parts(path)
+        .any(|part| secret(part) || credential(&part.to_ascii_lowercase()) || part == ".bark.conf")
 }
 
 fn parts(path: &str) -> impl Iterator<Item = &str> {

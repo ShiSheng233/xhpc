@@ -64,6 +64,12 @@ pub struct Transfer {
     pub direction: Direction,
     pub local: String,
     pub remote: String,
+    /// Require a regular source file and an exact local filename for pulls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_file: bool,
+    /// Reject larger sources before copying, including when resuming a transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_file_bytes: Option<u64>,
     #[serde(default)]
     pub include: Vec<String>,
     #[serde(default)]
