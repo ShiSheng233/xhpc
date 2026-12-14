@@ -33,8 +33,6 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 widestring.workspace = true
-
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon.workspace = true
 tao.workspace = true
 rfd.workspace = true

@@ -33,7 +33,7 @@ impl Wake for WakeLoop {
     }
 }
 
-pub fn run(
+pub async fn run(
     name: &str,
     url: String,
     state: Arc<dyn Fn() -> (bool, usize, usize) + Send + Sync>,
@@ -44,13 +44,6 @@ pub fn run(
         return Ok(());
     }
     let mut events = EventLoopBuilder::<Signal>::with_user_event().build();
-    #[cfg(target_os = "macos")]
-    {
-        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-        events.set_activation_policy(ActivationPolicy::Accessory);
-        events.set_dock_visibility(false);
-        events.set_activate_ignoring_other_apps(false);
-    }
 
     let waker = Waker::from(Arc::new(WakeLoop(events.create_proxy())));
     let mut context = Context::from_waker(&waker);
@@ -75,7 +68,6 @@ pub fn run(
             return;
         }
         match event {
-            // AppKit needs the main run loop to be running before creating a status item.
             Event::NewEvents(StartCause::Init) => {
                 let (login, dtn, _) = state();
                 match Tray::new(name, login, dtn) {
@@ -127,8 +119,6 @@ pub fn run(
                         && let Poll::Ready(Some(prompt)) = transfers.poll_recv(&mut context)
                         && !prompt.reply.is_closed()
                     {
-                        // AppKit's tray-only application has no parent window. Open
-                        // both native dialogs here on the event loop's main thread.
                         item.enable_actions(false);
                         choose_file(prompt);
                         item.enable_actions(true);
@@ -245,9 +235,6 @@ impl Tray {
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(name);
-        #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(image);
-        #[cfg(windows)]
         let builder = builder.with_icon(image);
         let icon = builder
             .build()
@@ -286,9 +273,6 @@ impl Tray {
 
     fn set_icon(&self, login: bool, dtn: bool) -> Result<(), String> {
         let image = rack_icon(login, dtn)?;
-        #[cfg(target_os = "macos")]
-        let update = self.icon.set_icon_templated(Some(image));
-        #[cfg(windows)]
         let update = self.icon.set_icon(Some(image));
         update.map_err(|e| e.to_string())
     }
@@ -316,9 +300,7 @@ fn dtn_label(connections: usize) -> String {
 fn rack_icon(login: bool, dtn: bool) -> Result<Icon, String> {
     let mut rgba = Vec::with_capacity(32 * 32 * 4);
     for online in [login, dtn] {
-        let color = if cfg!(target_os = "macos") {
-            [0, 0, 0]
-        } else if online {
+        let color = if online {
             [0, 158, 139]
         } else {
             [101, 120, 151]

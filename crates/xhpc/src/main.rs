@@ -5,6 +5,7 @@ mod ipc;
 mod mcp;
 mod service;
 #[cfg(any(target_os = "macos", windows))]
+#[cfg_attr(target_os = "macos", path = "tray/macos.rs")]
 mod tray;
 
 use clap::Parser;
@@ -233,6 +234,7 @@ async fn daemon(client: Client, headless: bool) -> Result<i32, String> {
             requests,
             cancel.clone(),
         )
+        .await
     } else {
         cancel.cancelled().await;
         Ok(())

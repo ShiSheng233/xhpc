@@ -4,6 +4,8 @@
 
 构建需要 Rust、Node.js 24 或更新版本和 pnpm 12。Cargo 会按 `ui/pnpm-lock.yaml` 安装依赖，编译 `ui/` 并将产物嵌入可执行文件。首次构建需要下载依赖。仅构建网页可运行 `pnpm --dir ui install --frozen-lockfile` 和 `pnpm --dir ui run build`，产物位于 `ui/dist/`。运行 xhpc 无需 Node.js。
 
+macOS 菜单栏使用 SwiftUI 和 AppKit，支持 macOS 13 及以上。构建时需要 Xcode 或包含 Swift 编译器的 Command Line Tools。托盘程序随 `xhpc` 一起分发，由 daemon 启动和关闭。Windows 使用系统托盘菜单。
+
 `cargo build --release --locked` 构建 `target/release/xhpc`（Windows 为 `xhpc.exe`）。直接运行会启动本机 daemon 和托盘。`xhpc --help` 列出命令，`xhpc mcp` 通过 stdio 启动 MCP 服务。MCP 客户端的命令填写可执行文件绝对路径，参数为 `["mcp"]`，指定可信配置时使用 `["--config", "配置文件绝对路径", "mcp"]`。
 
 ```bash
