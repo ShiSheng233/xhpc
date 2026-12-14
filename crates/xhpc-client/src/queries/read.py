@@ -73,22 +73,49 @@ def diagnostic(fd, size, limit):
 
 
 def read_file(action, path, offset, limit):
+    maximum = int(sys.argv[5]) if sys.argv[5] else None
+    preview = action == 'read' and maximum is not None
+    if preview and os.path.realpath(path) != os.path.abspath(path):
+        sys.exit('cannot preview a symbolic link')
     if not stat.S_ISREG(os.stat(path).st_mode):
         sys.exit('expected a regular file')
     # O_NONBLOCK closes the race if a path becomes a FIFO between stat and open.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY
+    fd = os.open(path, flags | os.O_NOFOLLOW if preview else flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             sys.exit('expected a regular file')
         result = dict(size=st.st_size)
+        if maximum is not None and st.st_size > maximum:
+            return dict(too_large=True)
+        if preview:
+            # Pages own code points whose first byte falls within their range.
+            # Complete a split character here and skip its tail on the next page.
+            data = os.pread(fd, min(limit + 3, max(0, st.st_size - offset)), offset)
+            start = 0
+            while offset and start < min(len(data), 3) and data[start] & 0xc0 == 0x80:
+                start += 1
+            end = min(limit, len(data))
+            while end < len(data) and data[end] & 0xc0 == 0x80:
+                end += 1
+            try:
+                text = data[start:end].decode('utf-8')
+            except UnicodeDecodeError:
+                return dict(binary=True, size=st.st_size)
+            if '\x00' in text:
+                return dict(binary=True, size=st.st_size)
+            return dict(text=text, size=st.st_size, page_size=limit)
         pending = 0
         if action in ('log', 'diagnostic'):
-            key, cursor = sys.argv[5:7]
+            key, cursor = sys.argv[6:8]
             offset, pending, result['reset'] = resume(fd, path, st, key, cursor)
             if action == 'diagnostic':
                 offset, result['matched'] = diagnostic(fd, st.st_size, limit)
-        data = os.pread(fd, pending + limit, offset - pending)
+        count = pending + limit
+        if maximum is not None:
+            count = min(count, max(0, st.st_size - offset + pending))
+        data = os.pread(fd, count, offset - pending)
         end = offset - pending + len(data)
         result.update(offset=offset, next_offset=end, eof=end >= st.st_size)
         if action in ('log', 'diagnostic'):
@@ -117,7 +144,12 @@ def main():
     elif action == 'stat':
         result = metadata(os.path.basename(path), os.lstat(path))
     else:
-        result = read_file(action, path, offset, limit)
+        try:
+            result = read_file(action, path, offset, limit)
+        except FileNotFoundError:
+            if action != 'log' or sys.argv[7]:
+                raise
+            result = dict(missing=True)
     result['path'] = path
     print(json.dumps(result))
 

@@ -222,6 +222,15 @@ impl Info {
         ))
     }
 
+    fn missing_log(&self, path: &str, stream: &str) -> Result<Value, String> {
+        match self.get("JobState") {
+            Some("PENDING" | "CONFIGURING" | "RUNNING") => Ok(json!({
+                "waiting":true, "path":path, "cursor":"", "text":"", "eof":true, "reset":false
+            })),
+            _ => Err(format!("{stream} log not found at {path:?}")),
+        }
+    }
+
     pub(super) fn details(&self, id: &str) -> Value {
         let mut result = json!({"source": self.source, "fields": self.fields});
         for stream in ["stdout", "stderr"] {
@@ -316,7 +325,7 @@ impl Queries {
         control(&output.stdout, id)
     }
 
-    pub async fn logs(&self, input: Logs) -> Result<Value, String> {
+    pub async fn logs(&self, input: Logs, max_file_bytes: Option<u64>) -> Result<Value, String> {
         let id = input.id.as_str();
         let stream = input.stream.as_deref().unwrap_or("stdout");
         if !matches!(stream, "stdout" | "stderr") {
@@ -348,9 +357,12 @@ impl Queries {
             diagnostic: false,
         };
         let mut result = self
-            .read_path(read, &path, 0, input.limit)
+            .read_path(read, &path, 0, input.limit, max_file_bytes)
             .await
             .map_err(|e| format!("cannot read {stream} log {path:?}: {e}"))?;
+        if result["missing"] == true {
+            result = info.missing_log(&path, stream)?;
+        }
         result["stream"] = stream.into();
         result["id"] = id.into();
         if guessed {
@@ -359,7 +371,12 @@ impl Queries {
         Ok(result)
     }
 
-    pub(super) async fn diagnose(&self, id: &str, details: &mut Value) {
+    pub(super) async fn diagnose(
+        &self,
+        id: &str,
+        details: &mut Value,
+        max_file_bytes: Option<u64>,
+    ) {
         let mut logs = Vec::new();
         for stream in ["stderr", "stdout"] {
             let Some(path) = details[stream].as_str() else {
@@ -374,7 +391,7 @@ impl Queries {
                 cursor: None,
                 diagnostic: true,
             };
-            let mut excerpt = match self.read_path(read, path, 0, None).await {
+            let mut excerpt = match self.read_path(read, path, 0, None, max_file_bytes).await {
                 Ok(value) => value,
                 Err(error) => json!({"path":path, "error":error}),
             };
@@ -396,6 +413,30 @@ impl Queries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_active_jobs_can_wait_for_the_first_log() {
+        for state in [
+            "PENDING",
+            "CONFIGURING",
+            "RUNNING",
+            "COMPLETED",
+            "FAILED",
+            "UNKNOWN",
+        ] {
+            let info = control(&format!("JobId=19 JobState={state}"), "19")
+                .unwrap()
+                .unwrap();
+            let result = info.missing_log("/sample/out", "stdout");
+            if matches!(state, "PENDING" | "CONFIGURING" | "RUNNING") {
+                let chunk = result.unwrap();
+                assert_eq!(chunk["waiting"], true);
+                assert_eq!(chunk["cursor"], "");
+            } else {
+                assert!(result.unwrap_err().contains("/sample/out"));
+            }
+        }
+    }
 
     #[test]
     fn array_paths_distinguish_the_allocation_from_the_parent_and_expand_once() {

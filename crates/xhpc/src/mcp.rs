@@ -101,7 +101,7 @@ impl Agent {
         self.invoke(Request::Jobs(input)).await
     }
     #[tool(
-        description = "Locate and read job stdout or stderr. Pass the returned cursor to continue. Check reset after rotation."
+        description = "Locate and read job stdout or stderr. Pass the returned cursor to continue. Check reset after rotation. If waiting is true, the active job has not created its log yet."
     )]
     async fn xhpc_logs(&self, Parameters(input): Parameters<Logs>) -> CallToolResult {
         self.invoke(Request::Logs(input)).await

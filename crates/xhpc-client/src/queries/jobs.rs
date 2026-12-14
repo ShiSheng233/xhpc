@@ -107,7 +107,7 @@ fn accounting_plan(
 }
 
 impl Queries {
-    pub async fn jobs(&self, input: Jobs) -> Result<Value, String> {
+    pub async fn jobs(&self, input: Jobs, max_file_bytes: Option<u64>) -> Result<Value, String> {
         let plan = Plan::queue(&input.ids)?;
         plan.authorize(&self.login.config().permissions)?;
         if let Some(group) = input.group.as_deref() {
@@ -192,7 +192,7 @@ impl Queries {
                     json!({"error":error.unwrap_or_else(|| "No detailed job record available from Slurm".into())})
                 };
                 if failure {
-                    self.diagnose(&job.id, &mut data).await;
+                    self.diagnose(&job.id, &mut data, max_file_bytes).await;
                 }
                 details = Some(data);
             }

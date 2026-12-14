@@ -127,6 +127,9 @@ async fn logs(client: &Client, mut args: Logs, follow: bool, json: bool) -> Resu
         if json {
             println!("{data}");
         } else {
+            if data["waiting"] == true && args.cursor.is_none() {
+                eprintln!("xhpc: waiting for job {} to create its log", args.id);
+            }
             if let Some(warning) = data["warning"].as_str() {
                 eprintln!("xhpc: {warning}");
             }

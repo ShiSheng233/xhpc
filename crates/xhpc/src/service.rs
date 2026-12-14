@@ -69,6 +69,14 @@ impl Service {
         self.login.shutdown().await;
     }
     pub async fn call(&self, request: Request) -> Result<Value, String> {
+        self.call_with_read_limit(request, None).await
+    }
+
+    pub async fn call_with_read_limit(
+        &self,
+        request: Request,
+        max_file_bytes: Option<u64>,
+    ) -> Result<Value, String> {
         if self.cancel.is_cancelled() {
             return Err("daemon shutting down".into());
         }
@@ -147,9 +155,9 @@ impl Service {
             Request::ShellClose(input) => self.sessions.close(input).await,
             Request::Transfer(input) => self.transfers.start(input).await,
             Request::Transfers(input) => self.transfers.manage(input).await,
-            Request::Files(input) => self.queries.files(input).await,
-            Request::Jobs(input) => self.queries.jobs(input).await,
-            Request::Logs(input) => self.queries.logs(input).await,
+            Request::Files(input) => self.queries.files(input, max_file_bytes).await,
+            Request::Jobs(input) => self.queries.jobs(input, max_file_bytes).await,
+            Request::Logs(input) => self.queries.logs(input, max_file_bytes).await,
             Request::Resources(input) => self.queries.resources(input).await,
             Request::Sbatch(input) => self.queries.sbatch(input).await,
             Request::Scancel(input) => self.queries.scancel(input).await,

@@ -29,7 +29,7 @@ pub enum Command {
     },
     /// Serve MCP tools over standard input and output.
     Mcp,
-    /// Open the private, read-only local dashboard.
+    /// Open the private local dashboard.
     Dashboard {
         #[arg(long)]
         print_url: bool,

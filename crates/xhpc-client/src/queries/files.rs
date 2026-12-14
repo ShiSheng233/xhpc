@@ -24,7 +24,13 @@ pub(super) enum Read<'a> {
 }
 
 impl Read<'_> {
-    fn argv(&self, path: &str, offset: u64, limit: Option<usize>) -> Result<Vec<String>, String> {
+    fn argv(
+        &self,
+        path: &str,
+        offset: u64,
+        limit: Option<usize>,
+        max_file_bytes: Option<u64>,
+    ) -> Result<Vec<String>, String> {
         if path.is_empty() || path.contains('\0') {
             return Err("expected a non-empty remote path without NUL bytes".into());
         }
@@ -46,7 +52,13 @@ impl Read<'_> {
         }
         let mut args =
             Vec::from(["python3", "-I", "-S", "-c", READER, action, path].map(String::from));
-        args.extend([offset.to_string(), limit.to_string()]);
+        args.extend([
+            offset.to_string(),
+            limit.to_string(),
+            max_file_bytes
+                .map(|size| size.to_string())
+                .unwrap_or_default(),
+        ]);
         if let Read::Log {
             id, stream, cursor, ..
         } = self
@@ -90,13 +102,14 @@ impl Queries {
         path: &str,
         offset: u64,
         limit: Option<usize>,
+        max_file_bytes: Option<u64>,
     ) -> Result<Value, String> {
-        let plan = Plan::query(&read.argv(path, offset, limit)?)?;
+        let plan = Plan::query(&read.argv(path, offset, limit, max_file_bytes)?)?;
         let response = self.query("remote file read", plan).await?;
         decode(&response, matches!(read, Read::File))
     }
 
-    pub async fn files(&self, input: Files) -> Result<Value, String> {
+    pub async fn files(&self, input: Files, max_file_bytes: Option<u64>) -> Result<Value, String> {
         let read = match input.action {
             FileAction::List => Read::List,
             FileAction::Stat => Read::Stat,
@@ -107,6 +120,7 @@ impl Queries {
             &input.path,
             input.offset.unwrap_or_default(),
             input.limit,
+            max_file_bytes,
         )
         .await
     }
@@ -123,7 +137,17 @@ mod tests {
         offset: u64,
         limit: Option<usize>,
     ) -> Result<Value, String> {
-        let args = read.argv(path.to_str().unwrap(), offset, limit)?;
+        local_limited(read, path, offset, limit, None)
+    }
+
+    fn local_limited(
+        read: Read<'_>,
+        path: &Path,
+        offset: u64,
+        limit: Option<usize>,
+        max_file_bytes: Option<u64>,
+    ) -> Result<Value, String> {
+        let args = read.argv(path.to_str().unwrap(), offset, limit, max_file_bytes)?;
         let output = Command::new(&args[0])
             .args(&args[1..])
             .current_dir(path.parent().unwrap())
@@ -145,6 +169,50 @@ mod tests {
             cursor,
             diagnostic: false,
         }
+    }
+
+    #[test]
+    fn bounded_reads_check_the_whole_open_file_before_returning_any_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("large.txt");
+        let max = 32 * 1024 * 1024;
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all("a字b".as_bytes()).unwrap();
+        file.set_len(max).unwrap();
+        let page = |offset| local_limited(Read::File, &path, offset, Some(2), Some(max)).unwrap();
+        assert_eq!(page(0)["text"], "a字");
+        assert_eq!(page(2)["text"], "");
+        file.set_len(max + 1).unwrap();
+        for read in [
+            Read::File,
+            log(None),
+            Read::Log {
+                id: "75",
+                stream: "stderr",
+                cursor: None,
+                diagnostic: true,
+            },
+        ] {
+            let value = local_limited(read, &path, 0, Some(1), Some(max)).unwrap();
+            assert_eq!(value["too_large"], true);
+            assert!(value.get("text").is_none());
+        }
+        assert_eq!(local(Read::File, &path, 0, Some(1)).unwrap()["text"], "a");
+    }
+
+    #[test]
+    fn missing_log_can_appear_without_masking_other_read_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending.log");
+        let waiting = local(log(None), &path, 0, None).unwrap();
+        assert_eq!(waiting["missing"], true);
+        assert!(local(Read::File, &path, 0, None).is_err());
+        assert!(local(log(None), dir.path(), 0, None).is_err());
+        fs::write(&path, "started").unwrap();
+        let chunk = local(log(Some("")), &path, 0, None).unwrap();
+        assert_eq!(chunk["text"], "started");
+        fs::remove_file(&path).unwrap();
+        assert!(local(log(chunk["cursor"].as_str()), &path, 0, None).is_err());
     }
 
     #[test]
