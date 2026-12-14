@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
-use super::Queries;
-use crate::{Plan, api::ResourceQuery};
+use super::{MAX_OUTPUT, Queries, TIMEOUT, check_result};
+use crate::{Output, Plan, api::ResourceQuery};
 
 const PARTITIONS: [&str; 3] = ["sinfo", "--noheader", "--format=%P|%a|%l|%F|%N"];
 const NODES: [&str; 4] = [
@@ -109,17 +109,36 @@ fn limits(line: &str, widths: &[usize]) -> Option<Value> {
     )
 }
 
-fn summary(result: &mut Value, text: &str, kind: &str, name: Option<&str>, qos: Option<&str>) {
+fn summary(
+    result: &mut Value,
+    output: &Output,
+    kind: &str,
+    name: Option<&str>,
+    qos: Option<&str>,
+) -> Result<(), String> {
+    // The site's no-argument wrapper can exit 1 after printing all three tables.
+    // Never apply that convention to sinfo, slurm-tool -q, or incomplete reports.
+    let report_exit = output.exit_code == 1
+        && !output.timed_out
+        && !output.stderr_truncated
+        && output.stderr.trim().is_empty();
+    if !report_exit {
+        check_result("slurm-tool", output)?;
+    }
+    if output.stdout_truncated {
+        return Err("slurm-tool report exceeded the output limit".into());
+    }
     let mut accounts = Vec::new();
     let mut quota = Vec::new();
     let mut policies = Vec::new();
     let mut section = "";
     let mut widths = Vec::new();
-    for raw in text.lines() {
+    for raw in output.stdout.lines() {
         let line = raw.trim();
         if let Some(user) = line.strip_prefix("user:") {
             result["user"] = user.trim().into();
         } else if line.starts_with('#') {
+            widths.clear();
             let heading = line.trim_matches('#').trim().to_ascii_lowercase();
             section = if heading.starts_with("storage") {
                 "quota"
@@ -138,15 +157,15 @@ fn summary(result: &mut Value, text: &str, kind: &str, name: Option<&str>, qos: 
                     let mut cells = line.split_whitespace();
                     if let (Some(account), Some(user)) = (cells.next(), cells.next())
                         && account != "Account"
-                        && matches_name(name, account)
+                        && result["user"]
+                            .as_str()
+                            .is_none_or(|expected| user == expected)
                     {
                         let policies: Vec<_> = cells
                             .flat_map(|col| col.split(','))
                             .filter(|p| !p.is_empty())
                             .collect();
-                        if qos.is_none_or(|q| policies.contains(&q)) {
-                            accounts.push(json!({"name":account,"user":user,"qos":policies}));
-                        }
+                        accounts.push(json!({"name":account,"user":user,"qos":policies}));
                     }
                 }
                 "quota" => {
@@ -155,11 +174,7 @@ fn summary(result: &mut Value, text: &str, kind: &str, name: Option<&str>, qos: 
                     };
                     let b: Vec<_> = blocks.split_whitespace().collect();
                     let f: Vec<_> = files.split_whitespace().collect();
-                    if b.len() >= 8
-                        && f.len() >= 5
-                        && b[0] != "Filesystem"
-                        && (matches_name(name, b[0]) || matches_name(name, b[1]))
-                    {
+                    if b.len() >= 8 && f.len() >= 5 && b[0] != "Filesystem" {
                         quota.push(json!({"filesystem":b[0],"fileset":b[1],"type":b[2],
                             "blocks":{"used":b[3],"quota":b[4],"limit":b[5],"in_doubt":b[6],"grace":b[7]},
                             "files":{"used":f[0],"quota":f[1],"limit":f[2],"in_doubt":f[3],"grace":f[4]},
@@ -168,9 +183,7 @@ fn summary(result: &mut Value, text: &str, kind: &str, name: Option<&str>, qos: 
                 }
                 "qos" => {
                     if let Some(policy) = limits(raw, &widths)
-                        && policy["name"]
-                            .as_str()
-                            .is_some_and(|n| matches_name(name, n) && matches_name(qos, n))
+                        && policy["name"].as_str().is_some_and(|n| !n.is_empty())
                     {
                         policies.push(policy);
                     }
@@ -179,11 +192,34 @@ fn summary(result: &mut Value, text: &str, kind: &str, name: Option<&str>, qos: 
             }
         }
     }
+    if report_exit
+        && (accounts.is_empty()
+            || policies.is_empty()
+            || quota.is_empty()
+            || !result["user"].is_string())
+    {
+        return Err(
+            "slurm-tool failed (exit 1) without a complete account, QoS and storage report".into(),
+        );
+    }
+    accounts.retain(|row| {
+        name.is_none_or(|n| row["name"] == n)
+            && qos.is_none_or(|q| {
+                row["qos"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item == q))
+            })
+    });
+    policies.retain(|row| {
+        name.is_none_or(|n| row["name"] == n) && qos.is_none_or(|q| row["name"] == q)
+    });
+    quota.retain(|row| name.is_none_or(|n| row["filesystem"] == n || row["fileset"] == n));
     for (key, rows) in [("accounts", accounts), ("qos", policies), ("quota", quota)] {
         if kind == key || matches!(kind, "summary" | "all") {
             result[key] = Value::Array(rows);
         }
     }
+    Ok(())
 }
 
 fn append_raw(raw: &mut String, text: &str) {
@@ -276,13 +312,14 @@ impl Queries {
         let mut raw = String::new();
         let mut allowed = None;
         for (source, plan) in selection(&input)? {
-            let program = match source {
-                Source::Available | Source::Summary => "slurm-tool",
-                Source::Partitions | Source::Nodes => "sinfo",
-            };
-            let text = self.query(program, plan).await?;
-            match source {
+            let text = match source {
+                Source::Summary => {
+                    let output = self.login.run(&plan, None, TIMEOUT, MAX_OUTPUT).await?;
+                    summary(&mut result, &output, kind, name, qos)?;
+                    output.stdout
+                }
                 Source::Available => {
+                    let text = self.query("slurm-tool", plan).await?;
                     let names: Vec<_> = text
                         .split_whitespace()
                         .filter_map(|item| item.strip_prefix("PartitionName="))
@@ -292,13 +329,16 @@ impl Queries {
                     result["available_partitions"] = json!(names);
                     result["requested_qos"] = json!(qos);
                     allowed = Some(names);
+                    text
                 }
-                Source::Summary => summary(&mut result, &text, kind, name, qos),
-                Source::Partitions => {
-                    result["partitions"] = sinfo(&text, false, name, allowed.as_deref())?
+                Source::Partitions | Source::Nodes => {
+                    let text = self.query("sinfo", plan).await?;
+                    let nodes = matches!(source, Source::Nodes);
+                    result[if nodes { "nodes" } else { "partitions" }] =
+                        sinfo(&text, nodes, name, allowed.as_deref())?;
+                    text
                 }
-                Source::Nodes => result["nodes"] = sinfo(&text, true, name, allowed.as_deref())?,
-            }
+            };
             if raw.is_empty() {
                 raw = text;
             } else {
@@ -314,11 +354,57 @@ impl Queries {
 mod tests {
     use super::*;
 
+    fn report(text: &str, exit_code: i32) -> Output {
+        Output {
+            stdout: text.into(),
+            stderr: String::new(),
+            exit_code,
+            elapsed_ms: 0,
+            stdout_truncated: false,
+            stderr_truncated: false,
+            timed_out: false,
+        }
+    }
+
+    #[test]
+    fn exit_one_requires_a_complete_clean_report_before_applying_filters() {
+        let text = "user: guest\n########   Storage  info: ####\nFilesystem Fileset type blocks quota limit in_doubt grace | files quota limit in_doubt grace Remarks\ndisk lab USR 1.5G 4G 5G 0 none | 42 0 0 0 none\n###### Resource info: ####\nsacctmgr list assoc user=guest format=Account%20,User%20,QOS%60\n Account User QOS\n ---- ---- ----\n lab guest sky,sea\n###### QoS info: ####\n Name MaxWall MaxTRESPU MaxJobsPU MaxSubmitPU\n---------- ----------- ------------- --------- -----------\n sky 00:30:00 gres/gpu=1 2 8\n sea 1-00:00:00 cpu=12 3 6";
+        let mut output = report(text, 1);
+        for kind in ["summary", "qos", "accounts", "quota"] {
+            let mut data = json!({});
+            summary(&mut data, &output, kind, None, Some("sky")).unwrap();
+            for (key, field, value) in [
+                ("accounts", "user", "guest"),
+                ("quota", "fileset", "lab"),
+                ("qos", "max_tres_per_user", "gres/gpu=1"),
+            ] {
+                if kind == key || kind == "summary" {
+                    assert_eq!(data[key][0][field], value);
+                    assert_eq!(data[key].as_array().unwrap().len(), 1);
+                } else {
+                    assert!(data.get(key).is_none());
+                }
+            }
+        }
+        let failed = |out: &Output| summary(&mut json!({}), out, "summary", None, None).is_err();
+        assert!(failed(&report("", 1)));
+        assert!(failed(&report(text.split("###### QoS").next().unwrap(), 1)));
+        assert!(failed(&report(text, 2)));
+        output.timed_out = true;
+        assert!(failed(&output));
+        output.timed_out = false;
+        output.stdout_truncated = true;
+        assert!(failed(&output));
+        output.stdout_truncated = false;
+        output.stderr = "accounting unavailable".into();
+        assert!(failed(&output));
+    }
+
     #[test]
     fn separates_quota_types_and_account_policies() {
         let text = "user: test-user\n### Storage  info: ###\nvirtual home USR 6G 9G 10G 0 none | 22 99 100 0 none lab data\n### Resource info: ###\nsacctmgr list assoc user=test-user\nAccount User QOS\n---------- ---------- ----------\ndemo test-user blue,green\n### QoS info: ###\nName MaxWall MaxTRESPU MaxJobsPU MaxSubmitPU\n----- ------- --------- --------- -----------\nblue 01:00:00 cpu=8 2 5\ngreen           cpu=3         4           8";
         let mut result = json!({});
-        summary(&mut result, text, "summary", None, None);
+        summary(&mut result, &report(text, 0), "summary", None, None).unwrap();
         assert_eq!(result["quota"][0]["blocks"]["limit"], "10G");
         assert_eq!(result["quota"][0]["files"]["limit"], "100");
         assert_eq!(result["accounts"][0]["qos"], json!(["blue", "green"]));
