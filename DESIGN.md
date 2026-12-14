@@ -25,6 +25,21 @@ cargo run -- daemon stop
 
 macOS 默认复用系统 [OpenSSH](https://man.openbsd.org/ssh_config#ControlMaster) 的主连接。控制套接字位于当前用户私有的 `~/.xhpc/`（权限 `0700`），按 daemon、主机、端口、用户和认证配置区分。`[login]` 中的 `native = true` 可切换到内置 SSH。原生 Windows 使用内置 SSH 复用连接，无需 WSL。`xhpc status` 和 `daemon status` 不启动服务。`daemon run --headless` 在前台运行且不显示托盘。`daemon stop` 遇到活跃操作会拒绝退出，`--force` 可中断本地通道和传输。
 
+### 通过代理连接
+
+默认直连。使用 [zju-connect](https://github.com/Mythologyli/zju-connect) 时，先在本机完成 aTrust 登录，建议只在回环地址监听。在可信配置中添加以下内容即可让登录节点、DTN 的 SFTP 和 rsync 共用代理。
+
+```toml
+[proxy]
+type = "socks5"
+host = "127.0.0.1"
+port = 1080
+```
+
+使用 HTTP CONNECT 时改成 `type = "http"` 和 `port = 1081`。端口按实际监听值填写。两种协议均使用免认证代理，由代理解析目标域名。SSH 仍校验目标服务器的主机密钥。代理连接失败时直接报错。移除整个 `[proxy]` 表可恢复直连。变更后用相同配置路径执行 `xhpc daemon stop`，再运行 `xhpc connect`。
+
+### 命令和看板
+
 命令预览将 `--dry-run` 放在子命令之前，无需认证。**传输预览会登录 DTN**，比较源与目标。`exec` 的单个字符串由远端 `bash -c` 解释，多个参数逐项传递。`--stdin` 转发标准输入，`--timeout` 以秒为单位，`--max-output` 分别限制 stdout、stderr 的字节数。`exec --json` 包含退出码、耗时和截断信息。本地超时无法证明远端作业已经终止。
 
 `jobs --history` 默认查询近七天的记账记录和当前队列。`jobs --assign --group demo 101_0 101_1` 添加本地批次标签，`jobs --group demo --history` 按批次查历史。`jobs 101_0 --details` 查询详情，`logs 101_0 --stream stderr -f` 跟随错误日志。`jobs --json` 和 `wait --json` 返回结构化列表。`wait` 需指定 `--until any-finished` 或 `--until all-finished`，等待数组时传入明确的子任务 ID。文件和日志读取使用登录节点的 `python3 -I -S`，交互终端使用 Bash。

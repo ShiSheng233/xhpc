@@ -22,9 +22,25 @@ impl Connection {
     pub async fn connect(config: &Config, endpoint: &Endpoint) -> Result<Self, String> {
         let path = config.auth.known_hosts.clone();
         let target = endpoint.clone();
-        let keys = spawn_blocking(move || HostKeys::load(path.as_deref(), &target))
-            .await
-            .map_err(|_| "cannot load SSH known_hosts")??;
+        let keys = spawn_blocking(move || HostKeys::load(path.as_deref(), &target));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let (keys, stream) = tokio::time::timeout_at(deadline, async {
+            tokio::try_join!(
+                async { keys.await.map_err(|_| "cannot load SSH known_hosts")? },
+                async {
+                    crate::proxy::connect(config.proxy.as_ref(), endpoint)
+                        .await
+                        .map_err(|e| {
+                            format!(
+                                "cannot connect to SSH endpoint {}:{}: {e}",
+                                endpoint.host, endpoint.port
+                            )
+                        })
+                }
+            )
+        })
+        .await
+        .map_err(|_| "SSH connection timed out")??;
         let options = client::Config {
             preferred: keys.preferred(),
             keepalive_interval: Some(Duration::from_secs(30)),
@@ -32,10 +48,9 @@ impl Connection {
             nodelay: true,
             ..Default::default()
         };
-        let address = (endpoint.host.as_str(), endpoint.port);
-        let mut session = timeout(
-            Duration::from_secs(15),
-            client::connect(Arc::new(options), address, keys),
+        let mut session = tokio::time::timeout_at(
+            deadline,
+            client::connect_stream(Arc::new(options), stream, keys),
         )
         .await
         .map_err(|_| "SSH connection timed out")?

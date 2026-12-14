@@ -186,7 +186,8 @@ fn open_ssh(
 }
 
 pub(crate) fn rsync_command(config: &Config) -> Result<Command, String> {
-    let ssh = open_ssh(config, &config.transfer, &username(config)?)?;
+    let mut ssh = open_ssh(config, &config.transfer, &username(config)?)?;
+    crate::proxy::configure(&mut ssh, config, &config.transfer)?;
     let mut command = Command::new("rsync");
     for (key, value) in ssh.get_envs() {
         if let Some(value) = value {

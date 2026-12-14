@@ -8,6 +8,8 @@ pub use login::{Lease, Login, Pty};
 #[cfg(unix)]
 mod mux;
 mod plan;
+mod proxy;
+pub use proxy::proxy_command;
 mod ssh;
 
 pub use plan::{Native, Plan};

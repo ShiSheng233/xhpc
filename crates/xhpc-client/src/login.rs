@@ -56,7 +56,15 @@ async fn master(config: &Config, user: &str, action: &str) -> Result<bool, Strin
     if !mux::configure(&mut cmd, config, !create)? {
         return Ok(false);
     }
+    let mut diagnostics = None;
     if create {
+        crate::proxy::configure(&mut cmd, config, &config.login.endpoint)?;
+        // ControlPersist redirects the proxy helper's stderr to /dev/null.
+        if config.proxy.is_some() {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            cmd.env(crate::proxy::DIAGNOSTICS, dir.path());
+            diagnostics = Some(dir);
+        }
         // Authenticate without creating a session or sending a remote command.
         cmd.args(["-fN", "-n"]);
     } else {
@@ -71,6 +79,11 @@ async fn master(config: &Config, user: &str, action: &str) -> Result<bool, Strin
     .map_err(|_| "OpenSSH master timed out")??;
     if output.exit_code == 0 {
         return Ok(true);
+    }
+    if let Some(dir) = diagnostics
+        && let Ok(message) = std::fs::read_to_string(dir.path().join("error"))
+    {
+        return Err(format!("OpenSSH: {message}"));
     }
     if !create
         && (output.stderr.contains("No such file or directory")

@@ -545,6 +545,15 @@ async fn execute(cli: Cli) -> Result<i32, String> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-command")) {
+        return match xhpc_client::proxy_command() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("xhpc proxy: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(ok) = xhpc_client::askpass() {
         return if ok {
             ExitCode::SUCCESS

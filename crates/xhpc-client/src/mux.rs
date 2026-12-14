@@ -41,6 +41,7 @@ fn control_path(home: &Path, config: &Config, create: bool) -> Result<Option<Pat
     config.auth.env_file.hash(&mut hash);
     config.auth.known_hosts.hash(&mut hash);
     config.auth.keyring.hash(&mut hash);
+    config.proxy.hash(&mut hash);
     config.login.idle_timeout.hash(&mut hash);
     let socket = dir.join(format!("{:016x}-%C", hash.finish()));
     // Darwin sun_path is 104 bytes. Reserve 40 hex digits for %C and the
