@@ -22,7 +22,6 @@ crossterm.workspace = true
 futures-util.workspace = true
 rmcp.workspace = true
 axum.workspace = true
-askama.workspace = true
 open.workspace = true
 dirs.workspace = true
 sha2.workspace = true

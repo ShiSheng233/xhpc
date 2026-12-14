@@ -2,6 +2,8 @@
 
 项目、CLI 和 MCP 服务名称为 `xhpc`，原生托盘显示名为 `XJTLU HPC`。支持目标为 macOS 和原生 Windows，无需 WSL。
 
+构建需要 Rust、Node.js 24 或更新版本和 pnpm 12。Cargo 会按 `ui/pnpm-lock.yaml` 安装依赖，编译 `ui/` 并将产物嵌入可执行文件。首次构建需要下载依赖。仅构建网页可运行 `pnpm --dir ui install --frozen-lockfile` 和 `pnpm --dir ui run build`，产物位于 `ui/dist/`。运行 xhpc 无需 Node.js。
+
 `cargo build --release --locked` 构建 `target/release/xhpc`（Windows 为 `xhpc.exe`）。直接运行会启动本机 daemon 和托盘。`xhpc --help` 列出命令，`xhpc mcp` 通过 stdio 启动 MCP 服务。MCP 客户端的命令填写可执行文件绝对路径，参数为 `["mcp"]`，指定可信配置时使用 `["--config", "配置文件绝对路径", "mcp"]`。
 
 ```bash
@@ -27,14 +29,20 @@ macOS 默认复用系统 [OpenSSH](https://man.openbsd.org/ssh_config#ControlMas
 
 `jobs --history` 默认查询近七天的记账记录和当前队列。`jobs --assign --group demo 101_0 101_1` 添加本地批次标签，`jobs --group demo --history` 按批次查历史。`jobs 101_0 --details` 查询详情，`logs 101_0 --stream stderr -f` 跟随错误日志。`jobs --json` 和 `wait --json` 返回结构化列表。`wait` 需指定 `--until any-finished` 或 `--until all-finished`，等待数组时传入明确的子任务 ID。文件和日志读取使用登录节点的 `python3 -I -S`，交互终端使用 Bash。
 
-`dashboard` 打开只读网页。`dashboard --print-url` 输出含临时访问凭据的链接，请勿分享。页面打开后凭据只保存在当前页面内存中，重新载入时请从托盘或命令行重新打开。
+`dashboard` 打开本机看板。`dashboard --print-url` 输出含临时访问凭据的链接，请勿分享。页面打开后凭据只保存在当前页面内存中，重新载入时请从托盘或命令行重新打开。
+顶栏可切换中文和英文、暂停自动刷新或立即刷新。侧栏可切换系统、浅色和深色主题。切换语言不改变当前查询或日志位置。
+历史记录默认每页 10 条，可切换到 20 或 50 条。筛选覆盖所有已查询的记录，翻页不发起新的集群查询。作业排队、配置或运行期间，首次读取的日志文件尚未生成时，网页会按刷新设置等待，`logs -f` 会继续跟随，`xhpc_logs` 返回 `waiting = true`。
+
+文件浏览器从远端主目录开始，每次列出 100 项。可输入 `~/目录` 或绝对路径。启用 `permissions.query` 和 `permissions.transfer` 且托盘运行时，可点「上传文件」选择本机文件，或点远端文件旁的「下载」选择保存位置。请在系统对话框中确认来源和目标，同名文件可能被替换。daemon 通过 SFTP 与 DTN 直接传输，网页不接收文件内容，也不能指定本地路径。关闭网页不影响已经开始的传输，可在「文件传输」查看进度。
+
+点击文件名可分页预览 UTF-8 文本。网页下载和内容展示（含作业日志）限单个文件不超过 32 MiB。更大的文件仍显示名称和大小，可通过 CLI 的 `xhpc pull` 或 MCP 的 `xhpc_transfer`（`direction = "pull"`）下载。网页上传不受此大小限制。
 
 ## 1. 工具的职责
 
 给人和 Agent 提供一个熟悉 Slurm 的 SSH 客户端。Agent 决定用哪个代码版本、同步哪些文件、申请什么资源、何时等待或重试。客户端执行指定操作，返回原始输出和必要的结构化信息。Slurm 负责排队、分配、依赖和资源释放。
 
 - CLI 和 MCP 共用执行逻辑。CLI 支持交互终端和长等待，MCP 提供结构化调用和增量读取。
-- 本地 daemon 复用登录连接，持有打开的终端和已发起的传输，为托盘与只读网页提供状态。
+- 本地 daemon 复用登录连接，持有打开的终端和已发起的传输，为托盘与网页提供状态。
 - 集群端沿用 SSH、Slurm、SFTP 和可用的 rsync。无需安装远端服务，不依赖 HPC Studio 的内部接口，不修改现有 `.slurm` 脚本。
 - 不做实验编排、自动选卡、失败重提、无人值守作业监控、终端复用器或批作业终端接管。
 
@@ -178,7 +186,7 @@ FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，
 ## 6. 托盘、网页与安全边界
 
 - macOS 原生菜单栏和 Windows 系统托盘随 daemon 出现，菜单只有 Login / DTN 连接状态、打开 Dashboard、退出。两条连接都断开时图标仍保留。
-- Dashboard 仅监听本机回环地址，校验本地访问凭据和请求来源。只读展示作业、历史、排队原因、批次和依赖、日志、资源、传输和连接状态。网页不提供命令执行、提交、取消或终端输入。日志按不可信文本转义。
+- Dashboard 仅监听本机回环地址，校验本地访问凭据和请求来源。展示作业、历史、排队原因、批次和依赖、日志、资源、目录、传输和连接状态。网页仅允许发起需本机确认的上传和下载请求，不提供命令执行、作业提交、取消或终端输入。日志按不可信文本转义。
 - 本地 IPC 仅限当前系统用户。按可信配置分别授予查询、传输、提交、作业控制和任意 Shell 权限。只读配置不能通过 `exec`、PTY 或原生命令透传绕过限制。
 - 优先支持 SSH Agent、密钥和系统凭据库，兼容从受信任的本地 `.env` 读取 `HPC_USERNAME` 和 `HPC_PASSWORD`。分别校验登录节点和 DTN 主机密钥。认证失败不反复尝试，密码不进入参数、MCP 请求、日志和持久化记录。
 
@@ -188,7 +196,7 @@ FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，
 
 | Crate | 职责 |
 |---|---|
-| `xhpc` | CLI、MCP、daemon、IPC、托盘与只读网页 |
+| `xhpc` | CLI、MCP、daemon、IPC、托盘与本机网页 |
 | `xhpc-config` | 应用标识、托盘名称、连接配置与默认预设装配 |
 | `xhpc-slurm` | Slurm 资源类型与 CPU / GPU 调试预设 |
 | `xhpc-client` | 登录连接、权限、命令、终端、作业查询与传输 |
@@ -200,7 +208,7 @@ FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，
 | 本地通信 | `interprocess`，macOS 用 Unix domain socket，Windows 用 named pipe |
 | 配置和凭据 | `toml`、`keyring`、`dotenvy`。用户目录仅保存必要的批次标签与传输恢复信息 |
 | 桌面 | `tray-icon`、`muda`，终端用 `crossterm` |
-| 本地网页 | `axum`、`askama`、Basecoat UI、HTMX，按需使用 SSE。预编译静态资源随程序嵌入，构建和使用均无需 Node.js 或在线 CDN |
+| 本地网页 | `axum` 提供只读查询和本机文件传输请求，React、shadcn/ui 和 Tailwind CSS 通过 Vite 打包，运行时不访问 CDN |
 
 ## 8. 关键验收场景
 
@@ -209,10 +217,10 @@ FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，
 3. 登录 SSH 空闲超时期间，正在排队的交互申请、无输出的 PTY 和长命令均不被误关。只剩 DTN 传输时允许登录 SSH 单独超时。
 4. CPU / GPU debug 支持预设、参数覆盖和节点约束。申请失败后不能把排队期间的输入执行在登录节点。正常退出后核对分配结束。
 5. 已有 `.slurm` 与 stdin 脚本均可提交。丢失提交回执时不重复提交。取消等待不取消作业，数组子任务和依赖能按原 ID 查询。
-6. macOS 和无 WSL 的 Windows 都能从托盘打开本地只读网页，断开全部 SSH 不退出托盘，显式退出后托盘和本地服务一同结束。
+6. macOS 和无 WSL 的 Windows 都能从托盘打开本机网页，断开全部 SSH 不退出托盘，显式退出后托盘和本地服务一同结束。
 
 ## 参考
 
 - XJTLU [节点与存储](https://hpc.xjtlu.edu.cn/system/)、[登录和传输](https://hpc.xjtlu.edu.cn/login/)、[交互调试](https://hpc.xjtlu.edu.cn/QA/)、[slurm-tool](https://hpc.xjtlu.edu.cn/job/slurm-tool/)
 - Slurm [srun](https://slurm.schedmd.com/srun.html)、[sbatch](https://slurm.schedmd.com/sbatch.html)、[squeue](https://slurm.schedmd.com/squeue.html)、[sacct](https://slurm.schedmd.com/sacct.html)
-- [MCP Rust SDK](https://github.com/modelcontextprotocol/rust-sdk)、[Basecoat 预编译资源](https://basecoatui.com/installation/)
+- [MCP Rust SDK](https://github.com/modelcontextprotocol/rust-sdk)、[shadcn/ui](https://ui.shadcn.com/docs)

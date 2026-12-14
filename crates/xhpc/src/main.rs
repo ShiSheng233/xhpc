@@ -221,10 +221,16 @@ async fn daemon(client: Client, headless: bool) -> Result<i32, String> {
     #[cfg(any(target_os = "macos", windows))]
     let result = if !headless {
         let state = service.clone();
+        let (picker, requests) = tokio::sync::mpsc::channel(1);
+        service
+            .picker
+            .set(picker)
+            .map_err(|_| "file picker already registered")?;
         tray::run(
             &client.config.tray.name,
             service.url.get().unwrap().clone(),
             std::sync::Arc::new(move || state.state()),
+            requests,
             cancel.clone(),
         )
     } else {

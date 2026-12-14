@@ -37,6 +37,7 @@ pub fn run(
     name: &str,
     url: String,
     state: Arc<dyn Fn() -> (bool, usize, usize) + Send + Sync>,
+    mut transfers: tokio::sync::mpsc::Receiver<crate::service::TransferPrompt>,
     cancel: CancellationToken,
 ) -> Result<(), String> {
     if cancel.is_cancelled() {
@@ -122,6 +123,16 @@ pub fn run(
                             item.enable_actions(true);
                         }
                     }
+                    if pending.is_none()
+                        && let Poll::Ready(Some(prompt)) = transfers.poll_recv(&mut context)
+                        && !prompt.reply.is_closed()
+                    {
+                        // AppKit's tray-only application has no parent window. Open
+                        // both native dialogs here on the event loop's main thread.
+                        item.enable_actions(false);
+                        choose_file(prompt);
+                        item.enable_actions(true);
+                    }
                     if Instant::now() >= next_refresh {
                         let (login, dtn, _) = state();
                         item.refresh(login, dtn);
@@ -145,6 +156,54 @@ pub fn run(
     }
     cancel.cancel();
     Ok(())
+}
+
+fn choose_file(prompt: crate::service::TransferPrompt) {
+    let dialog = rfd::FileDialog::new();
+    let selected = if let Some(name) = &prompt.save_as {
+        let title = if prompt.chinese {
+            "保存下载文件"
+        } else {
+            "Save downloaded file"
+        };
+        dialog.set_title(title).set_file_name(name).save_file()
+    } else {
+        let title = if prompt.chinese {
+            "选择要上传的文件"
+        } else {
+            "Choose a file to upload"
+        };
+        dialog.set_title(title).pick_file()
+    };
+    let Some(path) = selected else {
+        let _ = prompt.reply.send(None);
+        return;
+    };
+    if prompt.reply.is_closed() {
+        return;
+    }
+    let description = if prompt.save_as.is_some() {
+        let warning = if prompt.chinese {
+            "确认下载到下方位置？已有文件将被替换。"
+        } else {
+            "Download to this location? An existing file will be replaced."
+        };
+        format!("{warning}\n\n{}\n→ {}", prompt.remote, path.display())
+    } else {
+        let warning = if prompt.chinese {
+            "确认上传到下方目录？同名文件可能被替换。"
+        } else {
+            "Upload to this directory? An existing file with the same name may be replaced."
+        };
+        format!("{warning}\n\n{}\n→ {}", path.display(), prompt.remote)
+    };
+    let confirmed = rfd::MessageDialog::new()
+        .set_title("XJTLU HPC")
+        .set_description(description)
+        .set_buttons(MessageButtons::OkCancel)
+        .show()
+        == MessageDialogResult::Ok;
+    let _ = prompt.reply.send(confirmed.then_some(path));
 }
 
 fn confirm_quit(name: &str, active: usize) -> AsyncMessageDialog {

@@ -36,7 +36,6 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 whoami = "1"
 rmcp = { version = "3", default-features = false, features = ["base64", "server", "macros", "schemars", "transport-io"] }
 axum = "0.8"
-askama = "0.14"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 tray-icon = "0.28"
 tao = "0.38"

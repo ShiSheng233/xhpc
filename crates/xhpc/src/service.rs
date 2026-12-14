@@ -14,6 +14,13 @@ use xhpc_client::{
 };
 use xhpc_config::Config;
 
+pub struct TransferPrompt {
+    pub remote: String,
+    pub save_as: Option<String>,
+    pub chinese: bool,
+    pub reply: tokio::sync::oneshot::Sender<Option<std::path::PathBuf>>,
+}
+
 pub struct Service {
     login: Arc<Login>,
     connected: AtomicBool,
@@ -21,6 +28,7 @@ pub struct Service {
     transfers: TransferManager,
     queries: Queries,
     pub url: OnceLock<String>,
+    pub picker: OnceLock<tokio::sync::mpsc::Sender<TransferPrompt>>,
     pub cancel: CancellationToken,
     pub stopped: CancellationToken,
 }
@@ -39,6 +47,7 @@ impl Service {
             connected: AtomicBool::new(false),
             login,
             url: OnceLock::new(),
+            picker: OnceLock::new(),
             cancel: CancellationToken::new(),
             stopped: CancellationToken::new(),
         });
@@ -56,6 +65,12 @@ impl Service {
         });
         Ok(service)
     }
+    pub fn transfer_host(&self) -> Option<&str> {
+        let config = self.login.config();
+        (config.permissions.query && config.permissions.transfer && self.picker.get().is_some())
+            .then_some(config.transfer.host.as_str())
+    }
+
     pub fn state(&self) -> (bool, usize, usize) {
         (
             self.connected.load(Ordering::Relaxed),

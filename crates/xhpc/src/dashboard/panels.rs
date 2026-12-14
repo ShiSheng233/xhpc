@@ -1,0 +1,169 @@
+use serde::Deserialize;
+use serde_json::Value;
+use xhpc_client::api::{
+    FileAction, Files, Jobs, Logs, Request, ResourceQuery, TransferAction, Transfers,
+};
+
+use crate::service::Service;
+
+// Never deserialize a service Request from the browser. Even the views without
+// parameters use struct variants so serde rejects additional fields.
+#[derive(Deserialize)]
+#[serde(tag = "view", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum View {
+    Overview {},
+    Queue {
+        group: Option<String>,
+    },
+    History {
+        group: Option<String>,
+    },
+    Job {
+        id: String,
+    },
+    Logs {
+        id: String,
+        stream: String,
+        cursor: Option<String>,
+    },
+    Resources {
+        kind: String,
+    },
+    Files {
+        path: String,
+        offset: u64,
+    },
+    Preview {
+        path: String,
+        offset: u64,
+    },
+    Transfers {},
+}
+
+impl View {
+    pub(super) async fn load(self, service: &Service) -> Result<Value, String> {
+        let history = matches!(self, Self::History { .. });
+        let request = match self {
+            Self::Overview {} => Request::Status,
+            Self::Queue { group } | Self::History { group } => Request::Jobs(Jobs {
+                group,
+                history,
+                ..Default::default()
+            }),
+            Self::Job { id } => Request::Jobs(Jobs {
+                ids: vec![id],
+                details: true,
+                ..Default::default()
+            }),
+            Self::Logs { id, stream, cursor } => {
+                if !matches!(stream.as_str(), "stdout" | "stderr") {
+                    return Err("Unknown log stream".into());
+                }
+                Request::Logs(Logs {
+                    id,
+                    stream: Some(stream),
+                    cursor,
+                    limit: Some(64 * 1024),
+                })
+            }
+            Self::Resources { kind } => {
+                if !matches!(
+                    kind.as_str(),
+                    "summary" | "partitions" | "nodes" | "qos" | "accounts" | "quota"
+                ) {
+                    return Err("Unknown resource category".into());
+                }
+                Request::Resources(ResourceQuery {
+                    kind: Some(kind),
+                    ..Default::default()
+                })
+            }
+            Self::Files { path, offset } => Request::Files(Files {
+                action: FileAction::List,
+                path,
+                offset: Some(offset),
+                limit: Some(100),
+            }),
+            Self::Preview { path, offset } => {
+                if !super::transfer::valid_directory(&path)
+                    || !xhpc_client::transfer::preview_allowed(&path)
+                {
+                    return Err("Cannot preview a protected or invalid path".into());
+                }
+                Request::Files(Files {
+                    action: FileAction::Read,
+                    path,
+                    offset: Some(offset),
+                    limit: Some(64 * 1024),
+                })
+            }
+            Self::Transfers {} => Request::Transfers(Transfers {
+                action: TransferAction::List,
+                id: None,
+            }),
+        };
+        let details = matches!(&request, Request::Jobs(jobs) if jobs.details);
+        let files = matches!(
+            &request,
+            Request::Files(Files {
+                action: FileAction::List,
+                ..
+            })
+        );
+        let mut data = service
+            .call_with_read_limit(request, Some(super::WEB_FILE_LIMIT))
+            .await?;
+        if files {
+            data["transfer_host"] = serde_json::json!(service.transfer_host());
+            data["max_file_bytes"] = super::WEB_FILE_LIMIT.into();
+        }
+        if details && let Some(rows) = data.as_array_mut() {
+            for job in rows {
+                if let Some(expression) = job["dependency"].as_str() {
+                    job["upstream"] = serde_json::json!(dependencies(expression));
+                }
+            }
+        }
+        Ok(data)
+    }
+}
+
+// Link array tasks but never time offsets or condition names.
+fn dependencies(expression: &str) -> Vec<&str> {
+    expression
+        .split([',', '?', ':'])
+        .filter_map(|part| {
+            let id = part.trim().split(['+', '(']).next()?;
+            xhpc_slurm::jobs::validate_job_id(id).ok().map(|_| id)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dependencies_preserve_array_suffixes_without_linking_time_offsets() {
+        assert_eq!(
+            dependencies("afterok:17_04(unfulfilled):20,after:45+10?singleton"),
+            ["17_04", "20", "45"]
+        );
+    }
+
+    #[test]
+    fn browser_queries_cannot_assign_a_batch_or_resume_a_transfer() {
+        for request in [
+            json!({"view":"history", "group":"sample", "assign":true}),
+            json!({"view":"queue", "ids":["19"], "assign":true}),
+            json!({"view":"transfers", "action":"resume"}),
+            json!({"view":"files", "path":"~", "offset":0, "action":"read"}),
+            json!({"view":"preview", "path":"~/sample", "offset":0, "max_file_bytes":99999999}),
+            json!({"view":"upload", "local":"/sample"}),
+            json!({"view":"overview", "command":"exec"}),
+        ] {
+            assert!(serde_json::from_value::<View>(request).is_err());
+        }
+    }
+}
