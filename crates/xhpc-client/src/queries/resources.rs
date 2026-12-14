@@ -1,0 +1,353 @@
+use serde_json::{Value, json};
+
+use super::Queries;
+use crate::{Plan, api::ResourceQuery};
+
+const PARTITIONS: [&str; 3] = ["sinfo", "--noheader", "--format=%P|%a|%l|%F|%N"];
+const NODES: [&str; 4] = [
+    "sinfo",
+    "--noheader",
+    "--Node",
+    "--format=%N|%R|%T|%C|%m|%G|%E",
+];
+
+// slurm-tool may itself call command-line utilities. Pass only a single QoS
+// identifier to it. Name filters are applied locally, never sent as options.
+fn validate_qos(qos: &str) -> Result<(), String> {
+    if qos.is_empty()
+        || qos.starts_with('-')
+        || !qos
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    {
+        return Err("invalid QoS name".into());
+    }
+    Ok(())
+}
+
+fn counts(value: &str) -> Value {
+    let mut parts = value.split('/').map(|v| v.parse::<u64>().ok());
+    json!({"allocated":parts.next(), "idle":parts.next(), "other":parts.next(), "total":parts.next()})
+}
+
+fn sinfo(
+    text: &str,
+    nodes: bool,
+    name: Option<&str>,
+    allowed: Option<&[String]>,
+) -> Result<Value, String> {
+    let mut entries = Vec::new();
+    for (index, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+    {
+        let fields: Vec<_> = line
+            .splitn(if nodes { 7 } else { 5 }, '|')
+            .map(str::trim)
+            .collect();
+        let row = match (nodes, fields.as_slice()) {
+            (true, [node, partition, state, cpus, memory, gres, reason]) => {
+                if name.is_some_and(|n| n != *node)
+                    || allowed.is_some_and(|a| !a.iter().any(|p| p == partition))
+                {
+                    continue;
+                }
+                json!({"name":node,"partition":partition,"state":state,"cpus":counts(cpus),
+                    "memory_mb":memory.parse::<u64>().ok(),"gres":gres,"reason":reason})
+            }
+            (false, [partition, availability, time, count, hosts]) => {
+                let plain = partition.trim_end_matches('*');
+                if name.is_some_and(|n| n != plain)
+                    || allowed.is_some_and(|a| !a.iter().any(|p| p == plain))
+                {
+                    continue;
+                }
+                json!({"name":plain,"default":partition.ends_with('*'),"availability":availability,
+                    "time_limit":time,"nodes":counts(count),"nodelist":hosts})
+            }
+            _ => return Err(format!("malformed sinfo output at line {}", index + 1)),
+        };
+        entries.push(row);
+    }
+    Ok(Value::Array(entries))
+}
+
+fn matches_name(name: Option<&str>, value: &str) -> bool {
+    name.is_none_or(|name| name == value)
+}
+
+// Empty limits are left blank by sacctmgr. The separator line preserves their
+// column widths even when a default QoS has no limits at all.
+fn limits(line: &str, widths: &[usize]) -> Option<Value> {
+    let fields: Vec<_> = line.split_whitespace().collect();
+    if fields.is_empty() || fields[0] == "Name" {
+        return None;
+    }
+    let fixed;
+    let columns = if fields.len() == 5 {
+        &fields
+    } else if widths.len() == 5 && line.is_ascii() {
+        let mut pos = 0;
+        fixed = widths
+            .iter()
+            .map(|width| {
+                let end = (pos + width).min(line.len());
+                let value = line.get(pos..end).unwrap_or_default().trim();
+                pos += width + 1;
+                value
+            })
+            .collect::<Vec<_>>();
+        &fixed
+    } else {
+        return None;
+    };
+    let value = |i: usize| (!columns[i].is_empty()).then_some(columns[i]);
+    Some(
+        json!({ "name": columns[0], "max_wall": value(1), "max_tres_per_user": value(2),
+        "max_jobs_per_user": value(3), "max_submit_per_user": value(4) }),
+    )
+}
+
+fn summary(result: &mut Value, text: &str, kind: &str, name: Option<&str>, qos: Option<&str>) {
+    let mut accounts = Vec::new();
+    let mut quota = Vec::new();
+    let mut policies = Vec::new();
+    let mut section = "";
+    let mut widths = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(user) = line.strip_prefix("user:") {
+            result["user"] = user.trim().into();
+        } else if line.starts_with('#') {
+            let heading = line.trim_matches('#').trim().to_ascii_lowercase();
+            section = if heading.starts_with("storage") {
+                "quota"
+            } else if heading.starts_with("resource") {
+                "accounts"
+            } else if heading.starts_with("qos") {
+                "qos"
+            } else {
+                ""
+            };
+        } else if line.starts_with("---") {
+            widths = line.split_whitespace().map(str::len).collect();
+        } else if !line.is_empty() {
+            match section {
+                "accounts" if !line.starts_with("sacctmgr ") => {
+                    let mut cells = line.split_whitespace();
+                    if let (Some(account), Some(user)) = (cells.next(), cells.next())
+                        && account != "Account"
+                        && matches_name(name, account)
+                    {
+                        let policies: Vec<_> = cells
+                            .flat_map(|col| col.split(','))
+                            .filter(|p| !p.is_empty())
+                            .collect();
+                        if qos.is_none_or(|q| policies.contains(&q)) {
+                            accounts.push(json!({"name":account,"user":user,"qos":policies}));
+                        }
+                    }
+                }
+                "quota" => {
+                    let Some((blocks, files)) = line.split_once('|') else {
+                        continue;
+                    };
+                    let b: Vec<_> = blocks.split_whitespace().collect();
+                    let f: Vec<_> = files.split_whitespace().collect();
+                    if b.len() >= 8
+                        && f.len() >= 5
+                        && b[0] != "Filesystem"
+                        && (matches_name(name, b[0]) || matches_name(name, b[1]))
+                    {
+                        quota.push(json!({"filesystem":b[0],"fileset":b[1],"type":b[2],
+                            "blocks":{"used":b[3],"quota":b[4],"limit":b[5],"in_doubt":b[6],"grace":b[7]},
+                            "files":{"used":f[0],"quota":f[1],"limit":f[2],"in_doubt":f[3],"grace":f[4]},
+                            "remarks":f[5..].join(" ")}));
+                    }
+                }
+                "qos" => {
+                    if let Some(policy) = limits(raw, &widths)
+                        && policy["name"]
+                            .as_str()
+                            .is_some_and(|n| matches_name(name, n) && matches_name(qos, n))
+                    {
+                        policies.push(policy);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for (key, rows) in [("accounts", accounts), ("qos", policies), ("quota", quota)] {
+        if kind == key || matches!(kind, "summary" | "all") {
+            result[key] = Value::Array(rows);
+        }
+    }
+}
+
+fn append_raw(raw: &mut String, text: &str) {
+    if !raw.is_empty() && !raw.ends_with('\n') {
+        raw.push('\n');
+    }
+    raw.push_str(text);
+}
+
+enum Source {
+    Available,
+    Summary,
+    Partitions,
+    Nodes,
+}
+
+fn inventory<const N: usize>(
+    args: [&str; N],
+    selector: &str,
+    name: Option<&str>,
+) -> Result<Plan, String> {
+    let mut argv = Vec::from(args.map(String::from));
+    if let Some(name) = name {
+        // Slurm can also read host lists from a file. This interface selects
+        // only one literal node or partition, never a file or an expression.
+        if name.is_empty()
+            || name.starts_with('-')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+        {
+            return Err(format!("invalid {selector} name"));
+        }
+        argv.push(format!("--{selector}={name}"));
+    }
+    Plan::query(&argv)
+}
+
+fn selection(input: &ResourceQuery) -> Result<Vec<(Source, Plan)>, String> {
+    let kind = input.kind.as_deref().unwrap_or("summary");
+    let qos = input.qos.as_deref();
+    if !matches!(
+        kind,
+        "summary" | "partitions" | "nodes" | "accounts" | "quota" | "qos" | "all"
+    ) {
+        return Err(format!("unknown resource kind {kind:?}"));
+    }
+    if let Some(q) = qos {
+        validate_qos(q)?;
+    }
+    let mut plans = Vec::new();
+    if qos.is_some() && matches!(kind, "summary" | "partitions" | "nodes" | "all") {
+        plans.push((Source::Available, Plan::resources(qos)?));
+    }
+    if matches!(kind, "all" | "quota" | "accounts" | "qos") || (kind == "summary" && qos.is_none())
+    {
+        plans.push((Source::Summary, Plan::resources(None)?));
+    }
+    // In an aggregate request a name may identify one of the other sections.
+    let inventory_name = if kind == "all" {
+        None
+    } else {
+        input.name.as_deref()
+    };
+    if matches!(kind, "partitions" | "all") {
+        plans.push((
+            Source::Partitions,
+            inventory(PARTITIONS, "partition", inventory_name)?,
+        ));
+    }
+    if matches!(kind, "nodes" | "all") {
+        plans.push((Source::Nodes, inventory(NODES, "nodes", inventory_name)?));
+    }
+    Ok(plans)
+}
+
+pub fn resource_plans(input: &ResourceQuery) -> Result<Vec<Plan>, String> {
+    Ok(selection(input)?
+        .into_iter()
+        .map(|(_, plan)| plan)
+        .collect())
+}
+
+impl Queries {
+    pub async fn resources(&self, input: ResourceQuery) -> Result<Value, String> {
+        let kind = input.kind.as_deref().unwrap_or("summary");
+        let qos = input.qos.as_deref();
+        let name = input.name.as_deref();
+        let mut result = json!({"kind":kind});
+        let mut raw = String::new();
+        let mut allowed = None;
+        for (source, plan) in selection(&input)? {
+            let program = match source {
+                Source::Available | Source::Summary => "slurm-tool",
+                Source::Partitions | Source::Nodes => "sinfo",
+            };
+            let text = self.query(program, plan).await?;
+            match source {
+                Source::Available => {
+                    let names: Vec<_> = text
+                        .split_whitespace()
+                        .filter_map(|item| item.strip_prefix("PartitionName="))
+                        .filter(|p| !p.is_empty() && (kind != "summary" || matches_name(name, p)))
+                        .map(str::to_owned)
+                        .collect();
+                    result["available_partitions"] = json!(names);
+                    result["requested_qos"] = json!(qos);
+                    allowed = Some(names);
+                }
+                Source::Summary => summary(&mut result, &text, kind, name, qos),
+                Source::Partitions => {
+                    result["partitions"] = sinfo(&text, false, name, allowed.as_deref())?
+                }
+                Source::Nodes => result["nodes"] = sinfo(&text, true, name, allowed.as_deref())?,
+            }
+            if raw.is_empty() {
+                raw = text;
+            } else {
+                append_raw(&mut raw, &text);
+            }
+        }
+        result["raw"] = raw.into();
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_quota_types_and_account_policies() {
+        let text = "user: test-user\n### Storage  info: ###\nvirtual home USR 6G 9G 10G 0 none | 22 99 100 0 none lab data\n### Resource info: ###\nsacctmgr list assoc user=test-user\nAccount User QOS\n---------- ---------- ----------\ndemo test-user blue,green\n### QoS info: ###\nName MaxWall MaxTRESPU MaxJobsPU MaxSubmitPU\n----- ------- --------- --------- -----------\nblue 01:00:00 cpu=8 2 5\ngreen           cpu=3         4           8";
+        let mut result = json!({});
+        summary(&mut result, text, "summary", None, None);
+        assert_eq!(result["quota"][0]["blocks"]["limit"], "10G");
+        assert_eq!(result["quota"][0]["files"]["limit"], "100");
+        assert_eq!(result["accounts"][0]["qos"], json!(["blue", "green"]));
+        assert_eq!(result["qos"][0]["max_tres_per_user"], "cpu=8");
+        assert!(result["qos"][1]["max_wall"].is_null());
+    }
+
+    #[test]
+    fn resource_filters_preserve_default_marker_and_node_reason() {
+        let partitions = sinfo(
+            "violet*|up|01:00:00|2/3/1/6|compute[1-6]\nother|up|infinite|1/0/0/1|remote",
+            false,
+            Some("violet"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(partitions[0]["default"], true);
+        assert_eq!(partitions[0]["nodes"]["idle"], 3);
+        assert_eq!(partitions.as_array().unwrap().len(), 1);
+        let nodes = sinfo(
+            "test|violet|drain|0/0/4/4|1000|(null)|owner | maintenance",
+            true,
+            None,
+            Some(&["violet".into()]),
+        )
+        .unwrap();
+        assert_eq!(nodes[0]["reason"], "owner | maintenance");
+        for invalid in ["-j", "a;b", "one two", "$(id)"] {
+            assert!(validate_qos(invalid).is_err());
+        }
+    }
+}

@@ -1,0 +1,128 @@
+# Sent verbatim to python3 -I -S -c. Request data only enters through argv.
+import base64
+import codecs
+import hashlib
+import itertools
+import json
+import os
+import re
+import stat
+import sys
+
+
+def metadata(name, st):
+    mode = st.st_mode
+    kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
+            else 'symlink' if stat.S_ISLNK(mode) else 'other')
+    return dict(name=name, type=kind, size=st.st_size, mtime_ns=st.st_mtime_ns,
+                mode=oct(stat.S_IMODE(mode)), uid=st.st_uid, gid=st.st_gid)
+
+
+def directory(path, offset, limit):
+    entries = []
+    with os.scandir(path) as listing:
+        for item in itertools.islice(listing, offset, offset + limit):
+            name = os.fsencode(item.name).decode('utf-8', 'replace')
+            try:
+                entries.append(metadata(name, item.stat(follow_symlinks=False)))
+            except OSError as e:
+                entries.append(dict(name=name, error=e.strerror))
+        eof = next(listing, None) is None
+    return dict(entries=entries, offset=offset, next_offset=offset + len(entries), eof=eof)
+
+
+def fingerprint(fd, path, st, key, end, size, pending):
+    # An inode and size alone miss copy-truncate followed by fast regrowth.
+    identity = (key, path, st.st_dev, st.st_ino, end, size, pending)
+    digest = hashlib.sha256(json.dumps(identity).encode())
+    digest.update(os.pread(fd, min(128, end), 0))
+    digest.update(os.pread(fd, min(128, end), max(0, end - 128)))
+    return digest.hexdigest()
+
+
+def resume(fd, path, st, key, cursor):
+    if not cursor:
+        return 0, 0, False
+    if not re.fullmatch(r'[0-9]{1,19}\.[0-9]{1,19}\.[0-3]\.[0-9a-f]{64}', cursor):
+        sys.exit('invalid log cursor')
+    end, size, pending, digest = cursor.split('.')
+    end, size, pending = int(end), int(size), int(pending)
+    if not (pending <= end <= size <= st.st_size):
+        return 0, 0, True
+    if fingerprint(fd, path, st, key, end, size, pending) != digest:
+        return 0, 0, True
+    return end, pending, False
+
+
+def diagnostic(fd, size, limit):
+    start = max(0, size - 32768)
+    tail = os.pread(fd, 32768, start)
+    markers = re.finditer(br'error|exception|failed|fatal|killed|out of memory|oom[-_ ]kill|'
+                          br'traceback|segmentation fault|time limit|panic|cancelled', tail, re.I)
+    last = None
+    for last in markers:
+        pass
+    if last is None:
+        return max(0, size - limit), False
+    # Keep the lines before the marker as well as the message and its context.
+    first = max(0, last.start() - limit // 2)
+    newline = tail.find(b'\n', first, last.start())
+    if first and newline != -1:
+        first = newline + 1
+    return start + first, True
+
+
+def read_file(action, path, offset, limit):
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        sys.exit('expected a regular file')
+    # O_NONBLOCK closes the race if a path becomes a FIFO between stat and open.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            sys.exit('expected a regular file')
+        result = dict(size=st.st_size)
+        pending = 0
+        if action in ('log', 'diagnostic'):
+            key, cursor = sys.argv[5:7]
+            offset, pending, result['reset'] = resume(fd, path, st, key, cursor)
+            if action == 'diagnostic':
+                offset, result['matched'] = diagnostic(fd, st.st_size, limit)
+        data = os.pread(fd, pending + limit, offset - pending)
+        end = offset - pending + len(data)
+        result.update(offset=offset, next_offset=end, eof=end >= st.st_size)
+        if action in ('log', 'diagnostic'):
+            # Re-read only the incomplete code point at the next byte boundary.
+            decoder = codecs.getincrementaldecoder('utf-8')('replace')
+            decoder.decode(data[-4:])
+            pending = len(decoder.getstate()[0])
+            if pending:
+                data = data[:-pending]
+            size = max(st.st_size, end)
+            digest = fingerprint(fd, path, st, key, end, size, pending)
+            result['cursor'] = '%d.%d.%d.%s' % (end, size, pending, digest)
+        result['data'] = base64.b64encode(data).decode('ascii')
+        return result
+    finally:
+        os.close(fd)
+
+
+def main():
+    action, path, offset, limit = sys.argv[1:5]
+    offset, limit = int(offset), int(limit)
+    if path == '~' or path.startswith('~/'):
+        path = os.environ['HOME'] + path[1:]
+    if action == 'list':
+        result = directory(path, offset, limit)
+    elif action == 'stat':
+        result = metadata(os.path.basename(path), os.lstat(path))
+    else:
+        result = read_file(action, path, offset, limit)
+    result['path'] = path
+    print(json.dumps(result))
+
+
+try:
+    main()
+except OSError as error:
+    sys.exit(str(error))

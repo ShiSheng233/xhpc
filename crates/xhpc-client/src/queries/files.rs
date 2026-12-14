@@ -1,0 +1,233 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::Value;
+
+use super::Queries;
+use crate::{
+    Plan,
+    api::{FileAction, Files},
+};
+
+const READER: &str = include_str!("read.py");
+const DEFAULT_READ: usize = 64 * 1024;
+const MAX_READ: usize = 1024 * 1024;
+
+pub(super) enum Read<'a> {
+    List,
+    Stat,
+    File,
+    Log {
+        id: &'a str,
+        stream: &'a str,
+        cursor: Option<&'a str>,
+        diagnostic: bool,
+    },
+}
+
+impl Read<'_> {
+    fn argv(&self, path: &str, offset: u64, limit: Option<usize>) -> Result<Vec<String>, String> {
+        if path.is_empty() || path.contains('\0') {
+            return Err("expected a non-empty remote path without NUL bytes".into());
+        }
+        let (action, default, max) = match self {
+            Read::List => ("list", 200, 1000),
+            Read::Stat => ("stat", 1, 1),
+            Read::File => ("read", DEFAULT_READ, MAX_READ),
+            Read::Log {
+                diagnostic: true, ..
+            } => ("diagnostic", 2048, 2048),
+            Read::Log { .. } => ("log", DEFAULT_READ, MAX_READ),
+        };
+        let limit = limit.unwrap_or(default);
+        if !(1..=max).contains(&limit) {
+            return Err(format!("{action} limit must be between 1 and {max}"));
+        }
+        if offset > i64::MAX as u64 - limit as u64 {
+            return Err("offset exceeds the remote file range".into());
+        }
+        let mut args =
+            Vec::from(["python3", "-I", "-S", "-c", READER, action, path].map(String::from));
+        args.extend([offset.to_string(), limit.to_string()]);
+        if let Read::Log {
+            id, stream, cursor, ..
+        } = self
+        {
+            let cursor = cursor.unwrap_or_default();
+            if cursor.len() > 128 || !cursor.bytes().all(|b| b.is_ascii_hexdigit() || b == b'.') {
+                return Err("invalid log cursor".into());
+            }
+            args.extend([format!("{id}:{stream}"), cursor.to_owned()]);
+        }
+        Ok(args)
+    }
+}
+
+fn decode(response: &str, is_file: bool) -> Result<Value, String> {
+    let mut result: Value =
+        serde_json::from_str(response).map_err(|e| format!("invalid file response: {e}"))?;
+    // The wire representation is bounded even for binary data or many control
+    // characters. Preserve the original bytes of a non-UTF-8 file for callers.
+    if let Some(data) = result.as_object_mut().and_then(|obj| obj.remove("data")) {
+        let bytes = STANDARD
+            .decode(data.as_str().ok_or("missing file data")?)
+            .map_err(|e| e.to_string())?;
+        result["text"] = match String::from_utf8(bytes) {
+            Ok(text) => text.into(),
+            Err(e) => {
+                if is_file {
+                    result["base64"] = data;
+                }
+                String::from_utf8_lossy(e.as_bytes()).into_owned().into()
+            }
+        };
+    }
+    Ok(result)
+}
+
+impl Queries {
+    pub(super) async fn read_path(
+        &self,
+        read: Read<'_>,
+        path: &str,
+        offset: u64,
+        limit: Option<usize>,
+    ) -> Result<Value, String> {
+        let plan = Plan::query(&read.argv(path, offset, limit)?)?;
+        let response = self.query("remote file read", plan).await?;
+        decode(&response, matches!(read, Read::File))
+    }
+
+    pub async fn files(&self, input: Files) -> Result<Value, String> {
+        let read = match input.action {
+            FileAction::List => Read::List,
+            FileAction::Stat => Read::Stat,
+            FileAction::Read => Read::File,
+        };
+        self.read_path(
+            read,
+            &input.path,
+            input.offset.unwrap_or_default(),
+            input.limit,
+        )
+        .await
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, io::Write, path::Path, process::Command};
+
+    fn local(
+        read: Read<'_>,
+        path: &Path,
+        offset: u64,
+        limit: Option<usize>,
+    ) -> Result<Value, String> {
+        let args = read.argv(path.to_str().unwrap(), offset, limit)?;
+        let output = Command::new(&args[0])
+            .args(&args[1..])
+            .current_dir(path.parent().unwrap())
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            return Err(String::from_utf8(output.stderr).unwrap());
+        }
+        decode(
+            std::str::from_utf8(&output.stdout).unwrap(),
+            matches!(read, Read::File),
+        )
+    }
+
+    fn log(cursor: Option<&str>) -> Read<'_> {
+        Read::Log {
+            id: "75_4",
+            stream: "stdout",
+            cursor,
+            diagnostic: false,
+        }
+    }
+
+    #[test]
+    fn reads_are_bounded_and_paths_remain_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("-test '$(id)' data");
+        fs::write(&path, b"abc\xffde").unwrap();
+        assert_eq!(local(Read::Stat, &path, 0, None).unwrap()["size"], 6);
+        let page = local(Read::List, dir.path(), 0, Some(1)).unwrap();
+        assert_eq!(page["entries"][0]["name"], "-test '$(id)' data");
+        let chunk = local(Read::File, &path, 2, Some(2)).unwrap();
+        assert_eq!(chunk["base64"], STANDARD.encode(b"c\xff"));
+        assert_eq!(chunk["next_offset"], 4);
+        assert_eq!(chunk["eof"], false);
+        assert!(
+            local(Read::File, dir.path(), 0, None)
+                .unwrap_err()
+                .contains("regular file")
+        );
+    }
+
+    #[test]
+    fn cursor_handles_split_unicode_append_replacement_and_truncate_then_regrow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.log");
+        fs::write(&path, "a字b").unwrap();
+        let first = local(log(None), &path, 0, Some(2)).unwrap();
+        assert_eq!(first["text"], "a");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"c")
+            .unwrap();
+        let second = local(log(first["cursor"].as_str()), &path, 0, None).unwrap();
+        assert_eq!(second["text"], "字bc");
+        assert_eq!(second["reset"], false);
+        fs::write(&path, "different and longer").unwrap();
+        let third = local(log(second["cursor"].as_str()), &path, 0, None).unwrap();
+        assert_eq!(third["reset"], true);
+        assert_eq!(third["text"], "different and longer");
+        fs::rename(&path, dir.path().join("old")).unwrap();
+        fs::write(&path, "different and longer").unwrap();
+        let fourth = local(log(third["cursor"].as_str()), &path, 0, None).unwrap();
+        assert_eq!(fourth["reset"], true);
+        fs::write(&path, "new").unwrap();
+        let last = local(log(fourth["cursor"].as_str()), &path, 0, None).unwrap();
+        assert_eq!(last["text"], "new");
+        assert_eq!(last["reset"], true);
+    }
+
+    #[test]
+    fn diagnostic_cursor_resumes_after_the_excerpt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample");
+        let text = format!("before\nValueError: fictional\n{}", "more\n".repeat(900));
+        fs::write(&path, &text).unwrap();
+        let snippet = local(
+            Read::Log {
+                id: "75_4",
+                stream: "stdout",
+                cursor: None,
+                diagnostic: true,
+            },
+            &path,
+            0,
+            None,
+        )
+        .unwrap();
+        assert!(
+            snippet["text"]
+                .as_str()
+                .unwrap()
+                .contains("ValueError: fictional")
+        );
+        let rest = local(log(snippet["cursor"].as_str()), &path, 0, None).unwrap();
+        assert_eq!(
+            format!(
+                "{}{}",
+                snippet["text"].as_str().unwrap(),
+                rest["text"].as_str().unwrap()
+            ),
+            text
+        );
+    }
+}
