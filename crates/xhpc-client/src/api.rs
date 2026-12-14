@@ -1,0 +1,179 @@
+//! Typed requests shared by local IPC, the CLI and MCP. Hostnames, authentication
+//! and permissions always come from the service's own trusted configuration.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use xhpc_slurm::resources::Resources;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Exec {
+    pub command: Vec<String>,
+    pub profile: Option<String>,
+    pub resources: Option<Resources>,
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env: Vec<String>,
+    pub stdin: Option<String>,
+    pub timeout: Option<u64>,
+    pub max_output: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ShellOpen {
+    pub profile: Option<String>,
+    pub resources: Option<Resources>,
+    pub cwd: Option<String>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShellRead {
+    pub id: String,
+    pub cursor: Option<u64>,
+    pub limit: Option<usize>,
+    pub wait_ms: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShellWrite {
+    pub id: String,
+    pub text: Option<String>,
+    #[serde(default)]
+    pub ctrl_c: bool,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ById {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Push,
+    Pull,
+    Sync,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Transfer {
+    pub direction: Direction,
+    pub local: String,
+    pub remote: String,
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub verify: bool,
+    #[serde(default)]
+    pub rsync: bool,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferAction {
+    List,
+    Get,
+    Cancel,
+    Resume,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Transfers {
+    pub action: TransferAction,
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAction {
+    List,
+    Stat,
+    Read,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Files {
+    pub action: FileAction,
+    pub path: String,
+    pub offset: Option<u64>,
+    pub limit: Option<usize>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Jobs {
+    #[serde(default)]
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub history: bool,
+    #[serde(default)]
+    pub details: bool,
+    pub group: Option<String>,
+    #[serde(default)]
+    pub assign: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Logs {
+    pub id: String,
+    pub stream: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceQuery {
+    pub qos: Option<String>,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sbatch {
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub script: Option<String>,
+    pub stdin: Option<String>,
+    pub group: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scancel {
+    pub ids: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "operation", content = "params", rename_all = "snake_case")]
+pub enum Request {
+    Status,
+    Connect,
+    Disconnect,
+    Stop {
+        force: bool,
+    },
+    Dashboard,
+    Exec(Exec),
+    ShellOpen(ShellOpen),
+    ShellRead(ShellRead),
+    ShellWrite(ShellWrite),
+    ShellClose(ById),
+    Transfer(Transfer),
+    Transfers(Transfers),
+    Files(Files),
+    Jobs(Jobs),
+    Logs(Logs),
+    Resources(ResourceQuery),
+    Sbatch(Sbatch),
+    Scancel(Scancel),
+    Native {
+        tool: crate::Native,
+        args: Vec<String>,
+    },
+}
