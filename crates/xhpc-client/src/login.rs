@@ -41,9 +41,16 @@ enum Transport {
     OpenSsh(String),
 }
 
+#[derive(Default)]
+struct Slot {
+    connection: Option<Arc<Transport>>,
+    // Only requests already waiting when a probe or login finishes share its result.
+    checked: Option<(Instant, Result<(), String>)>,
+}
+
 pub struct Login {
     config: Arc<Config>,
-    transport: AsyncMutex<Option<Arc<Transport>>>,
+    transport: AsyncMutex<Slot>,
     state: Arc<Mutex<Activity>>,
     idle: Duration,
 }
@@ -99,7 +106,7 @@ impl Login {
         Ok(Self {
             idle: Duration::from_secs(config.login.idle_seconds()?.into()),
             config,
-            transport: AsyncMutex::new(None),
+            transport: AsyncMutex::default(),
             state: Arc::default(),
         })
     }
@@ -135,17 +142,31 @@ impl Login {
         Ok(Transport::Native(Arc::new(conn)))
     }
 
-    async fn acquire(&self, label: &'static str) -> Result<(Arc<Transport>, Lease), String> {
-        let mut slot = self.transport.lock().await;
-        if let Some(conn) = slot.as_ref()
-            && !self.alive(conn).await?
-        {
-            *slot = None;
+    async fn ensure_connected(&self, slot: &mut Slot) -> Result<(), String> {
+        if let Some(conn) = &slot.connection {
+            if self.alive(conn).await? {
+                return Ok(());
+            }
+            slot.connection = None;
         }
-        let conn = match slot.as_ref() {
-            Some(existing) => existing.clone(),
-            None => slot.insert(Arc::new(self.open().await?)).clone(),
-        };
+        slot.connection = Some(Arc::new(self.open().await?));
+        Ok(())
+    }
+
+    async fn acquire(&self, label: &'static str) -> Result<(Arc<Transport>, Lease), String> {
+        let requested = Instant::now();
+        let mut slot = self.transport.lock().await;
+        if let Some((finished, result)) = &slot.checked
+            && *finished >= requested
+        {
+            result.clone()?;
+        } else {
+            slot.checked = None;
+            let result = self.ensure_connected(&mut slot).await;
+            slot.checked = Some((Instant::now(), result.clone()));
+            result?;
+        }
+        let conn = slot.connection.as_ref().unwrap().clone();
         let mut activity = self.state.lock().unwrap();
         let id = Uuid::new_v4();
         activity.idle_since = None;
@@ -182,7 +203,7 @@ impl Login {
                 ));
             }
         }
-        match slot.as_deref() {
+        match slot.connection.as_deref() {
             Some(Transport::Native(conn)) => conn.close().await,
             #[cfg(unix)]
             Some(Transport::OpenSsh(user)) => {
@@ -190,13 +211,14 @@ impl Login {
             }
             None => (),
         }
-        *slot = None;
+        *slot = Slot::default();
         Ok(())
     }
 
     pub async fn shutdown(&self) {
         let mut slot = self.transport.lock().await;
-        match slot.take().as_deref() {
+        slot.checked = None;
+        match slot.connection.take().as_deref() {
             Some(Transport::Native(conn)) => conn.close().await,
             #[cfg(unix)]
             Some(Transport::OpenSsh(user)) => {
@@ -207,11 +229,19 @@ impl Login {
     }
 
     pub async fn connected(&self) -> bool {
-        let slot = self.transport.lock().await;
-        match slot.as_deref() {
-            Some(conn) => self.alive(conn).await.unwrap_or(false),
-            None => false,
+        let requested = Instant::now();
+        let mut slot = self.transport.lock().await;
+        let Some(conn) = slot.connection.as_deref() else {
+            return false;
+        };
+        if let Some((finished, Ok(()))) = &slot.checked
+            && *finished >= requested
+        {
+            return true;
         }
+        let alive = self.alive(conn).await.unwrap_or(false);
+        slot.checked = alive.then(|| (Instant::now(), Ok(())));
+        alive
     }
 
     pub async fn pty(&self) -> Result<(Pty, Lease), String> {
