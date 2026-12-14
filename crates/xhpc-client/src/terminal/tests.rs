@@ -271,6 +271,7 @@ async fn query_only_user_cannot_create_login_or_allocated_terminals() {
             host: "files.orchid.invalid".into(),
             port: 22,
         },
+        proxy: None,
         auth: Default::default(),
         permissions: xhpc_config::Permissions {
             shell: false,

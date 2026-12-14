@@ -14,6 +14,8 @@ pub struct Config {
     pub tray: Tray,
     pub login: Login,
     pub transfer: Endpoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
     pub auth: Auth,
     pub permissions: Permissions,
     pub shell: BTreeMap<String, ShellProfile>,
@@ -26,6 +28,22 @@ pub struct Tray {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Hash, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyType {
+    Socks5,
+    Http,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct Proxy {
+    #[serde(rename = "type")]
+    pub kind: ProxyType,
     pub host: String,
     pub port: u16,
 }
@@ -111,6 +129,7 @@ impl Default for Config {
                 host: "dtn.hpc.xjtlu.edu.cn".into(),
                 port: 22,
             },
+            proxy: None,
             auth: Auth::default(),
             permissions: Permissions::default(),
             shell: debug_profiles(),
@@ -173,6 +192,7 @@ struct Overlay {
     tray: TrayOverlay,
     login: LoginOverlay,
     transfer: EndpointOverlay,
+    proxy: Option<Proxy>,
     auth: Auth,
     permissions: Permissions,
     shell: BTreeMap<String, ShellProfilePatch>,
@@ -221,6 +241,7 @@ impl Overlay {
         config.tray.name = self.tray.name.unwrap_or(config.tray.name);
         config.transfer.host = self.transfer.host.unwrap_or(config.transfer.host);
         config.transfer.port = self.transfer.port.unwrap_or(config.transfer.port);
+        config.proxy = self.proxy;
         config.auth = self.auth;
         config.permissions = self.permissions;
         for (name, patch) in self.shell {
@@ -275,6 +296,12 @@ impl Config {
         validate_port(self.login.endpoint.port).map_err(|e| format!("login port: {e}"))?;
         validate_host(&self.transfer.host).map_err(|e| format!("transfer host: {e}"))?;
         validate_port(self.transfer.port).map_err(|e| format!("transfer port: {e}"))?;
+        if let Some(proxy) = &self.proxy {
+            if proxy.host.parse::<std::net::Ipv6Addr>().is_err() {
+                validate_host(&proxy.host).map_err(|e| format!("proxy host: {e}"))?;
+            }
+            validate_port(proxy.port).map_err(|e| format!("proxy port: {e}"))?;
+        }
         if let Some(username) = &self.auth.username {
             validate_username(username)?;
         }
@@ -367,6 +394,28 @@ mod tests {
         assert!(!config.permissions.control);
         assert!(!config.permissions.shell);
         assert!(config.auth.username.is_none());
+        assert!(config.proxy.is_none());
+    }
+
+    #[test]
+    fn proxy_requires_a_supported_protocol_and_valid_address() {
+        for (name, kind) in [("socks5", ProxyType::Socks5), ("http", ProxyType::Http)] {
+            let config =
+                Config::parse(&format!("[proxy]\ntype='{name}'\nhost='::1'\nport=1080")).unwrap();
+            let output = toml::to_string(config.proxy.as_ref().unwrap()).unwrap();
+            let decoded: Proxy = toml::from_str(&output).unwrap();
+            assert_eq!(decoded.kind, kind);
+        }
+        for proxy in [
+            "type='socks4'\nhost='localhost'\nport=1080",
+            "type='http'\nhost='localhost'\nport=0",
+            "type='http'\nhost='user:secret@localhost'\nport=1234",
+            "type='http'\nhost='localhost'\nport=1234\npassword='secret'",
+            "host='localhost'\nport=1080",
+        ] {
+            let error = Config::parse(&format!("[proxy]\n{proxy}")).unwrap_err();
+            assert!(!error.contains("secret"));
+        }
     }
 
     #[test]
