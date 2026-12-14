@@ -1,0 +1,359 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRightLeft,
+  Cpu,
+  FolderOpen,
+  History,
+  Languages,
+  LayoutDashboard,
+  ListOrdered,
+  Monitor,
+  Moon,
+  Pause,
+  Play,
+  RefreshCw,
+  Sun,
+} from 'lucide-react'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+  useSidebar,
+} from '@/components/ui/sidebar'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { Separator } from '@/components/ui/separator'
+import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Skeleton } from '@/components/ui/skeleton'
+import { fileLimitMessage, Language, useText } from './common'
+import { useView, type Page, type Navigate, type Query, type Section } from './api'
+import { OverviewPanel, TransferTable } from './overview'
+import { JobDetails, Jobs, Logs } from './jobs'
+import { ResourcesPanel } from './resources'
+import { FileBrowser, FilePreview } from './files'
+import './index.css'
+
+const nav = {
+  overview: LayoutDashboard,
+  queue: ListOrdered,
+  history: History,
+  resources: Cpu,
+  files: FolderOpen,
+  transfers: ArrowRightLeft,
+}
+const titles: Record<Query['view'], [string, string]> = {
+  overview: ['概览', 'Overview'],
+  queue: ['作业队列', 'Job queue'],
+  history: ['历史记录', 'History'],
+  resources: ['计算资源', 'Resources'],
+  files: ['文件浏览器', 'Files'],
+  preview: ['文件预览', 'File preview'],
+  transfers: ['文件传输', 'Transfers'],
+  job: ['作业详情', 'Job details'],
+  logs: ['作业日志', 'Logs'],
+}
+
+function usePreference<T extends string>(key: string, options: readonly T[]) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      return options.find((v) => v === localStorage.getItem(key)) ?? options[0]
+    } catch {
+      return options[0]
+    }
+  })
+  return [
+    value,
+    () => {
+      const next = options[(options.indexOf(value) + 1) % options.length]
+      setValue(next)
+      try {
+        localStorage.setItem(key, next)
+      } catch {
+        /* Private browsing may disable storage. */
+      }
+    },
+  ] as const
+}
+
+function Navigation({ section, go }: { section: Section; go: Navigate }) {
+  const t = useText()
+  const { setOpenMobile } = useSidebar()
+  const [theme, cycle] = usePreference('xhpc.theme', ['system', 'light', 'dark'] as const)
+  const ThemeIcon = { system: Monitor, light: Sun, dark: Moon }[theme]
+  const themeName = {
+    system: t('跟随系统', 'System'),
+    light: t('浅色', 'Light'),
+    dark: t('深色', 'Dark'),
+  }[theme]
+  useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const update = () =>
+      document.documentElement.classList.toggle(
+        'dark',
+        theme === 'dark' || (theme === 'system' && media.matches),
+      )
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [theme])
+  return (
+    <Sidebar aria-label={t('主导航', 'Navigation')}>
+      <SidebarHeader className="h-14 justify-center px-3">
+        <div className="flex items-center gap-2.5 text-base font-semibold tracking-tight">
+          <svg aria-hidden="true" viewBox="0 0 36 36" className="size-8">
+            <rect width="36" height="36" rx="10" fill="#1849ad" />
+            <path fill="white" d="M6 12 18 6l12 6-12 6zM6 16l10.5 5.3V30L6 24.7z" />
+            <path fill="#80edda" d="M30 16 19.5 21.3V30L30 24.7z" />
+          </svg>
+          <span className="text-xl font-bold tracking-tight">xhpc</span>
+        </div>
+      </SidebarHeader>
+      <SidebarContent className="px-2 pt-3">
+        <nav aria-label={t('主导航', 'Navigation')}>
+          <SidebarMenu>
+            {(Object.keys(nav) as Section[]).map((key) => {
+              const Icon = nav[key]
+              return (
+                <SidebarMenuItem key={key}>
+                  <SidebarMenuButton
+                    isActive={section === key}
+                    aria-current={section === key ? 'page' : undefined}
+                    onClick={() => {
+                      setOpenMobile(false)
+                      if (key === 'files') go({ view: key, path: '~', offset: 0 }, key)
+                      else go(key === 'resources' ? { view: key, kind: 'summary' } : { view: key }, key)
+                    }}
+                  >
+                    <Icon />
+                    {t(...titles[key])}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )
+            })}
+          </SidebarMenu>
+        </nav>
+      </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenuButton onClick={cycle}>
+          <ThemeIcon />
+          {t('主题', 'Theme')}
+          <span className="ml-auto text-muted-foreground">{themeName}</span>
+        </SidebarMenuButton>
+      </SidebarFooter>
+    </Sidebar>
+  )
+}
+
+interface ScreenProps {
+  page: Page
+  go: Navigate
+  replace: (query: Query) => void
+  auto: boolean
+  setAuto: (value: boolean) => void
+  switchLanguage: () => void
+}
+function Screen({ page, go, replace, auto, setAuto, switchLanguage }: ScreenProps) {
+  const t = useText()
+  const { query } = page
+  const pause = useCallback(() => setAuto(false), [setAuto])
+  const { data, updated, error, busy, refresh, period } = useView(query, auto, pause)
+  const title = t(...titles[query.view])
+  const toggle = auto
+    ? t('暂停自动刷新', 'Pause auto-refresh')
+    : t('开启自动刷新', 'Resume auto-refresh')
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    document.title = `${title} | XJTLU HPC`
+  }, [title])
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    if (history.state) heading.current?.focus({ preventScroll: true })
+  }, [])
+  return (
+    <SidebarInset className="min-w-0">
+      <header className="sticky top-0 z-10 flex h-13 items-center gap-2 border-b bg-background px-3 sm:gap-3 sm:px-4">
+        <SidebarTrigger aria-label={t('切换侧栏', 'Toggle sidebar')} />
+        <Separator
+          orientation="vertical"
+          className="hidden data-vertical:h-4 data-vertical:self-center sm:block"
+        />
+        {('id' in query || 'group' in query || query.view === 'preview') && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('返回', 'Back')}
+            onClick={() => history.back()}
+          >
+            <ArrowLeft />
+          </Button>
+        )}
+        <h1 ref={heading} tabIndex={-1} className="truncate outline-none">
+          {title}
+          {'id' in query && ` #${query.id}`}
+        </h1>
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={switchLanguage}
+            aria-label={t('Switch to English', '切换至中文')}
+          >
+            <Languages />
+            <span className="hidden sm:inline">{t('EN', '中文')}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={toggle}
+            title={toggle}
+            aria-pressed={auto}
+            disabled={error?.status === 403}
+            onClick={() => setAuto(!auto)}
+            className="text-muted-foreground"
+          >
+            {auto ? <Pause /> : <Play />}
+            <span className="hidden sm:inline">
+              {auto ? t(`每 ${period} 秒`, `Every ${period}s`) : t('已暂停', 'Paused')}
+            </span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || error?.status === 403}
+            aria-label={t('立即刷新', 'Refresh now')}
+            onClick={refresh}
+          >
+            <RefreshCw className={busy ? 'motion-safe:animate-spin' : ''} />
+            <span className="hidden sm:inline">{t('立即刷新', 'Refresh now')}</span>
+          </Button>
+        </div>
+      </header>
+      <div
+        aria-busy={busy}
+        className="mx-auto w-full max-w-[1184px] space-y-8 px-4 py-5 sm:px-7 sm:py-6"
+      >
+        {error && (
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertTitle>
+              {updated
+                ? t('刷新失败，显示上次数据', 'Refresh failed. Showing previous data') +
+                  ' ' +
+                  new Date(updated).toLocaleTimeString()
+                : t('无法读取数据', 'Could not load data')}
+            </AlertTitle>
+            <AlertDescription className="break-all">
+              {error.status === 403
+                ? t('请从托盘重新打开看板。', 'Reopen the dashboard from the tray.')
+                : error.status === 413
+                  ? t(...fileLimitMessage)
+                  : error.message ||
+                    (error.status
+                      ? `HTTP ${error.status}`
+                      : t(
+                          '连接中断，请检查本机服务并刷新。',
+                          'Connection lost. Check the local service and refresh.',
+                        ))}
+            </AlertDescription>
+          </Alert>
+        )}
+        {!data && !error && <Skeleton className="h-24" aria-label={t('加载中', 'Loading')} />}
+        {data?.view === 'overview' && <OverviewPanel value={data.value} go={go} />}
+        {data?.view === 'transfers' && <TransferTable items={data.value} />}
+        {query.view === 'files' && (
+          <FileBrowser
+            query={query}
+            directory={data?.view === 'files' ? data.value : undefined}
+            go={go}
+            replace={replace}
+          />
+        )}
+        {query.view === 'preview' && data?.view === 'preview' && (
+          <FilePreview
+            value={data.value}
+            offset={query.offset}
+            change={(offset) => replace({ ...query, offset })}
+          />
+        )}
+        {(query.view === 'queue' || query.view === 'history') && (
+          <Jobs
+            page={page}
+            group={query.group}
+            go={go}
+            jobs={data?.view === query.view ? data.value : undefined}
+          />
+        )}
+        {data?.view === 'job' && <JobDetails job={data.value[0]} go={go} section={page.section} />}
+        {query.view === 'logs' && (
+          <Logs
+            stream={query.stream}
+            change={(stream) => replace({ ...query, stream })}
+            chunk={data?.view === 'logs' ? data.value : undefined}
+            refresh={refresh}
+            busy={busy}
+          />
+        )}
+        {query.view === 'resources' && (
+          <ResourcesPanel
+            kind={query.kind}
+            change={(kind) => replace({ ...query, kind })}
+            value={data?.view === 'resources' ? data.value : undefined}
+          />
+        )}
+      </div>
+    </SidebarInset>
+  )
+}
+
+function App() {
+  const [language, switchLanguage] = usePreference('xhpc.language', ['zh', 'en'] as const)
+  const [auto, setAuto] = useState(true)
+  const pages = useRef<Page[]>([{ query: { view: 'overview' }, section: 'overview' }])
+  const [page, setPage] = useState(pages.current[0])
+  useEffect(() => {
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'
+  }, [language])
+  useEffect(() => {
+    const back = (e: PopStateEvent) => {
+      if (pages.current[e.state]) setPage(pages.current[e.state])
+    }
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
+  }, [])
+  const go: Navigate = (query, section = page.section) => {
+    const index = history.state + 1
+    pages.current.splice(index, Infinity, { query, section })
+    history.pushState(index, '', '/')
+    setPage(pages.current[index])
+  }
+  function replace(query: Query) {
+    const next = { ...page, query }
+    pages.current[history.state] = next
+    setPage(next)
+  }
+  return (
+    <Language.Provider value={language}>
+      <TooltipProvider>
+        <SidebarProvider>
+          <Navigation section={page.section} go={go} />
+          <Screen
+            key={`${history.state}-${JSON.stringify(page.query)}`}
+            {...{ page, go, replace, auto, setAuto, switchLanguage }}
+          />
+        </SidebarProvider>
+      </TooltipProvider>
+    </Language.Provider>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(<App />)
