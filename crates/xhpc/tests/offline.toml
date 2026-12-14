@@ -1,0 +1,18 @@
+[login]
+host = "login.example.invalid"
+
+[transfer]
+host = "transfer.example.invalid"
+
+[shell.testgpu]
+partition = "blue"
+qos = "short"
+cpus = 3
+gpus = 1
+time = "00:12:00"
+
+[shell.testcpu]
+partition = "green"
+qos = "normal"
+cpus = 5
+time = "00:09:00"
