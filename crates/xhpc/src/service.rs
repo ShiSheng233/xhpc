@@ -1,0 +1,193 @@
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+use xhpc_client::{
+    Login, Native, Plan, api::*, queries::Queries, terminal::Terminals,
+    transfer::Transfers as TransferManager,
+};
+use xhpc_config::Config;
+
+pub struct Service {
+    login: Arc<Login>,
+    connected: AtomicBool,
+    sessions: Terminals,
+    transfers: TransferManager,
+    queries: Queries,
+    pub url: OnceLock<String>,
+    pub cancel: CancellationToken,
+    pub stopped: CancellationToken,
+}
+
+impl Service {
+    pub fn new(
+        config: Arc<Config>,
+        dir: &Path,
+        config_path: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
+        let login = Arc::new(Login::new(config.clone())?);
+        let service = Arc::new(Self {
+            queries: Queries::new(login.clone(), dir)?,
+            sessions: Terminals::new(login.clone()),
+            transfers: TransferManager::new(config, dir, config_path)?,
+            connected: AtomicBool::new(false),
+            login,
+            url: OnceLock::new(),
+            cancel: CancellationToken::new(),
+            stopped: CancellationToken::new(),
+        });
+        let monitor = service.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _=monitor.cancel.cancelled()=>break,
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{
+                        let _=monitor.login.disconnect(true).await;
+                        monitor.connected.store(monitor.login.connected().await,Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+        Ok(service)
+    }
+    pub fn state(&self) -> (bool, usize, usize) {
+        (
+            self.connected.load(Ordering::Relaxed),
+            self.transfers.connected(),
+            self.transfers.active(),
+        )
+    }
+    pub async fn shutdown(&self) {
+        self.cancel.cancel();
+        tokio::join!(self.sessions.shutdown(), self.transfers.shutdown());
+        self.login.shutdown().await;
+    }
+    pub async fn call(&self, request: Request) -> Result<Value, String> {
+        if self.cancel.is_cancelled() {
+            return Err("daemon shutting down".into());
+        }
+        let config = self.login.config();
+        authorize(config, &request)?;
+        match request {
+            Request::Status => {
+                let connected = self.login.connected().await;
+                self.connected.store(connected, Ordering::Relaxed);
+                Ok(
+                    json!({"daemon":true,"pid":std::process::id(),"login":connected,"dtn":self.transfers.connected(),"operations":self.login.operations(),"shells":self.sessions.list(),"transfers":self.transfers.list()}),
+                )
+            }
+            Request::Connect => {
+                self.login.connect().await?;
+                self.connected.store(true, Ordering::Relaxed);
+                Ok(json!({"login":true}))
+            }
+            Request::Disconnect => {
+                self.login.disconnect(false).await?;
+                self.connected.store(false, Ordering::Relaxed);
+                Ok(json!({"login":false}))
+            }
+            Request::Stop { force } => {
+                let active = self.transfers.active();
+                let operations = self.login.operations();
+                if !force && (active > 0 || !operations.is_empty()) {
+                    return Err(format!(
+                        "{active} active transfers, login channels {operations:?}. Use daemon stop --force to interrupt them"
+                    ));
+                }
+                Ok(json!({"stopping":true}))
+            }
+            Request::Dashboard => Ok(json!({"url":self.url.get().ok_or("dashboard is starting")?})),
+            Request::Exec(args) => {
+                let plan = Plan::exec(
+                    config,
+                    args.cwd.as_deref(),
+                    args.profile.as_deref(),
+                    args.resources.as_ref(),
+                    &args.env,
+                    args.command,
+                )?;
+                let limit = args.max_output.unwrap_or(4 * 1024 * 1024);
+                if limit > 16 * 1024 * 1024 {
+                    return Err("max_output exceeds 16 MiB per stream".into());
+                }
+                if args.timeout.is_some_and(|s| !(1..=31_536_000).contains(&s)) {
+                    return Err("timeout must be between 1 and 31536000 seconds".into());
+                }
+                let output = self
+                    .login
+                    .run(
+                        &plan,
+                        args.stdin.as_deref().map(str::as_bytes),
+                        args.timeout.map(Duration::from_secs),
+                        limit,
+                    )
+                    .await?;
+                serde_json::to_value(output).map_err(|e| e.to_string())
+            }
+            Request::Native { tool, args } => {
+                if matches!(tool, Native::Sbatch) {
+                    return Err("use the sbatch operation".into());
+                }
+                let plan = Plan::native(tool, args, None)?;
+                let output = self
+                    .login
+                    .run(&plan, None, Some(Duration::from_secs(60)), 4 * 1024 * 1024)
+                    .await?;
+                serde_json::to_value(output).map_err(|e| e.to_string())
+            }
+            Request::ShellOpen(input) => self.sessions.open(input).await,
+            Request::ShellRead(input) => self.sessions.read(input).await,
+            Request::ShellWrite(input) => self.sessions.write(input).await,
+            Request::ShellClose(input) => self.sessions.close(input).await,
+            Request::Transfer(input) => self.transfers.start(input).await,
+            Request::Transfers(input) => self.transfers.manage(input).await,
+            Request::Files(input) => self.queries.files(input).await,
+            Request::Jobs(input) => self.queries.jobs(input).await,
+            Request::Logs(input) => self.queries.logs(input).await,
+            Request::Resources(input) => self.queries.resources(input).await,
+            Request::Sbatch(input) => self.queries.sbatch(input).await,
+            Request::Scancel(input) => self.queries.scancel(input).await,
+        }
+    }
+}
+
+/// Run the same early permission check before auto-start and inside the daemon.
+/// The login transport also checks the resolved plan, including native arguments.
+pub fn authorize(config: &Config, request: &Request) -> Result<(), String> {
+    let p = &config.permissions;
+    let (allowed, name) = match request {
+        Request::Exec(_)
+        | Request::ShellOpen(_)
+        | Request::ShellRead(_)
+        | Request::ShellWrite(_)
+        | Request::ShellClose(_) => (p.shell, "shell"),
+        Request::Transfer(_)
+        | Request::Transfers(Transfers {
+            action: TransferAction::Cancel | TransferAction::Resume,
+            ..
+        }) => (p.transfer, "transfer"),
+        Request::Sbatch(_) => (p.submit, "submit"),
+        Request::Scancel(_) => (p.control, "control"),
+        Request::Native { tool, args } => {
+            return Plan::native(*tool, args.clone(), None)?.authorize(p);
+        }
+        Request::Jobs(_) | Request::Files(_) | Request::Resources(_) | Request::Logs(_) => {
+            (p.query, "query")
+        }
+        Request::Connect => (p.shell || p.query || p.submit || p.control, "login"),
+        _ => return Ok(()),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!(
+            "permission denied: enable permissions.{name} in trusted user configuration"
+        ))
+    }
+}
