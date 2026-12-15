@@ -1,10 +1,18 @@
 # xhpc · XJTLU HPC 客户端设计
 
-项目、CLI 和 MCP 服务名称为 `xhpc`，原生托盘显示名为 `XJTLU HPC`。支持目标为 macOS 和原生 Windows，无需 WSL。
+项目、CLI 和 MCP 服务名称为 `xhpc`。Linux 可部署纯后台服务，macOS 和原生 Windows 提供可选的 `XJTLU HPC` 托盘。
 
-构建需要 Rust、Node.js 24 或更新版本和 pnpm 12。Cargo 会按 `ui/pnpm-lock.yaml` 安装依赖，编译 `ui/` 并将产物嵌入可执行文件。首次构建需要下载依赖。仅构建网页可运行 `pnpm --dir ui install --frozen-lockfile` 和 `pnpm --dir ui run build`，产物位于 `ui/dist/`。运行 xhpc 无需 Node.js。
+| 构建命令 | 功能 |
+|---|---|
+| `cargo build --release --locked --no-default-features` | 纯后台服务、CLI 和 MCP，无 HTTP 监听。Linux 用户服务安装见 [README](README.md) |
+| `cargo build --release --locked --no-default-features --features dashboard` | 另含本机网页看板，无托盘和系统文件选择器，可用 `xhpc dashboard --print-url` 获取本机访问地址 |
+| `cargo build --release --locked` | 默认启用 `tray`，包含 `dashboard`。原生托盘仅在 macOS 和 Windows 构建，Linux 仅带看板 |
+
+所有构建需要 Rust 工具链。包含看板时还需要 Node.js 24 或更新版本和 pnpm 12。Cargo 会按 `ui/pnpm-lock.yaml` 安装依赖，编译 `ui/` 并将产物嵌入可执行文件。首次构建需要下载依赖。仅构建网页可运行 `pnpm --dir ui install --frozen-lockfile` 和 `pnpm --dir ui run build`，产物位于 `ui/dist/`。运行 xhpc 无需 Node.js。
 
 macOS 菜单栏使用 SwiftUI 和 AppKit，仅支持 Apple Silicon 和 macOS 13 及以上。构建时需要 Xcode 或包含 Swift 编译器的 Command Line Tools。Windows 使用系统托盘菜单。
+
+`make app` 和 `make linux` 从官方源码构建独立的 rsync，首次构建用 curl 下载并核对 SHA-256。离线构建可预先将 `packaging/build-rsync.sh` 指定的源码压缩包放入 `target/rsync/`。macOS 将 rsync 放在应用的 `Contents/Helpers/`，Linux 将它和后台程序放在 `libexec/xhpc/`。两个包都附带 rsync 的 GPL 许可证、对应源码和构建脚本，分别位于 `Contents/Resources/rsync/` 和 `share/xhpc/rsync/`。单独使用 Cargo 构建的程序从 `PATH` 查找 rsync。
 
 在 macOS 上执行 `make app`，生成 `target/release/XJTLU HPC.app`。双击启动，从菜单栏打开看板或退出。应用与 CLI 共用默认用户配置，也可用 `open "target/release/XJTLU HPC.app" --args --config /absolute/path/config.toml` 指定配置。若相同配置的 daemon 已运行，请先从原托盘退出。应用使用本地临时签名，未经过 Apple 公证。
 
@@ -12,13 +20,13 @@ macOS 菜单栏使用 SwiftUI 和 AppKit，仅支持 Apple Silicon 和 macOS 13 
 
 正式发布使用 `make release`。钥匙串中需有团队 `K43V8XURBW` 的 Developer ID Application 证书和私钥，以及 `notarytool` 的 `transcriber-notary` 凭据。可用 `TEAM_ID`、`SIGN_IDENTITY` 和 `NOTARY_PROFILE` 覆盖。公证凭据与 `[auth]` 的 SSH 密码配置无关。
 
-1. `make release-sign` 使用 Hardened Runtime 和安全时间戳依次签署 CLI 和应用。
+1. `make release-sign` 使用 Hardened Runtime 和安全时间戳依次签署 rsync、CLI 和应用。
 2. `make release-notarize` 将应用提交 Apple 公证。若等待中断，运行 `make release-staple` 继续原有提交。通过后装订公证票据，校验 Gatekeeper，在 `target/distribution/` 生成 `xhpc-<版本>.zip` 和 SHA-256 文件。
 3. `make release-cask` 校验最终 ZIP，直接更新本地 `homebrew-tap` 的 `Casks/xhpc.rb`。可通过 `TAP_DIR` 指定 tap 仓库路径。
 
 `make release` 不推送仓库。将最终 ZIP 上传到 `ShiSheng233/xhpc` 的 `v<版本>` Release 后再推送 tap。发布后可用 `brew install --cask shisheng233/tap/xhpc` 安装应用及 `xhpc` 命令。MCP 客户端可使用 `/opt/homebrew/bin/xhpc` 和参数 `["mcp"]`。
 
-`cargo build --release --locked` 构建 `target/release/xhpc`（Windows 为 `xhpc.exe`）。直接运行会启动本机 daemon 和托盘。`xhpc --help` 列出命令，`xhpc mcp` 通过 stdio 启动 MCP 服务。MCP 客户端的命令填写可执行文件绝对路径，参数为 `["mcp"]`，指定可信配置时使用 `["--config", "配置文件绝对路径", "mcp"]`。
+以上命令生成 `target/release/xhpc`（Windows 为 `xhpc.exe`）。直接运行会启动本机 daemon，包含原生托盘时一并启动。切换构建版本前先停止原 daemon。`xhpc --help` 列出命令，`xhpc mcp` 通过 stdio 启动 MCP 服务。MCP 客户端的命令填写可执行文件绝对路径，参数为 `["mcp"]`，指定可信配置时使用 `["--config", "配置文件绝对路径", "mcp"]`。
 
 ```bash
 cargo run -- config
@@ -33,7 +41,7 @@ cargo run -- daemon stop
 
 ### 当前 CLI 配置
 
-从用户配置目录的 `xhpc/config.toml` 读取覆盖项（macOS 为 `~/Library/Application Support/xhpc/config.toml`，Windows 为 `%APPDATA%\xhpc\config.toml`），也可用 `--config FILE` 指定可信文件。`xhpc config` 显示合并后的配置。默认只有 `[permissions]` 中的 `query` 开启。可分别启用 `transfer`、`submit`、`control` 和 `shell`。`shell` 允许执行任意远端命令。`scontrol` 只读入口为 `show`、`ping` 和 `version`。修改可信配置后用同一个 `--config` 路径执行 `daemon stop`，下次调用会使用新设置。
+从用户配置目录的 `xhpc/config.toml` 读取覆盖项（macOS 为 `~/Library/Application Support/xhpc/config.toml`，Linux 默认为 `~/.config/xhpc/config.toml`，Windows 为 `%APPDATA%\xhpc\config.toml`），也可用 `--config FILE` 指定可信文件。`xhpc config` 显示合并后的配置。默认只有 `[permissions]` 中的 `query` 开启。可分别启用 `transfer`、`edit`、`submit`、`control` 和 `shell`。`shell` 允许执行任意远端命令。`scontrol` 只读入口为 `show`、`ping` 和 `version`。修改可信配置后用同一个 `--config` 路径执行 `daemon stop`，下次调用会使用新设置。
 
 默认使用本机用户名和 SSH Agent 或默认密钥，可在 `[auth]` 指定 `username` 和 `identity_file`。密码可从系统凭据库中服务名为 `xhpc`、账户为 `username` 的条目读取，需设置 `keyring = true`。也可将 `env_file` 设为含 `HPC_USERNAME`、`HPC_PASSWORD` 的可信文件。两种密码来源互斥。认证文件及可选的 `known_hosts` 均使用绝对路径。请事先通过可信渠道分别核验并保存登录节点和 DTN 的主机密钥。OpenSSH 跳过用户 SSH 配置，密码认证需要支持 `SSH_ASKPASS_REQUIRE=force`。内置 SSH 使用 OpenSSH 格式的主机公钥记录，支持散列主机名，使用加密身份密钥时请先加载到 Agent。
 
@@ -65,6 +73,12 @@ port = 1080
 文件浏览器从远端主目录开始，每次列出 100 项。可输入 `~/目录` 或绝对路径。启用 `permissions.query` 和 `permissions.transfer` 且托盘运行时，可点「上传文件」选择本机文件，或点远端文件旁的「下载」选择保存位置。请在系统对话框中确认来源和目标，同名文件可能被替换。daemon 通过 SFTP 与 DTN 直接传输，网页不接收文件内容，也不能指定本地路径。关闭网页不影响已经开始的传输，可在「文件传输」查看进度。
 
 点击文件名可分页预览 UTF-8 文本。网页下载和内容展示（含作业日志）限单个文件不超过 32 MiB。更大的文件仍显示名称和大小，可通过 CLI 的 `xhpc pull` 或 MCP 的 `xhpc_transfer`（`direction = "pull"`）下载。网页上传不受此大小限制。
+
+### 编辑远端文本
+
+同时开启 `query`、`transfer` 和 `edit` 后，看板预览页和 `xhpc edit` 可编辑不超过 2 MiB 的 UTF-8 普通文件。打开时从 DTN 读取完整文件，保存时重新连接 DTN。编辑期间无需保持连接。编辑遵守预览和上传的路径限制，不接受符号链接、含 NUL 的文件、所有者不可写的文件或带特殊权限位的文件。
+
+保存前会校验暂存内容并核对原路径、内容、所有者、组和权限。若 daemon 已重启，旧版本也需要重新打开。DTN 必须支持 `posix-rename@openssh.com`，且同目录新文件必须能保留原所有者和组。替换会保留普通权限位和执行位。替换生成新 inode，无法保证保留额外 ACL、扩展属性或硬链接关系。外部程序仍可能在最后一次核对与重命名之间改写文件，避免同时使用多个工具写入同一路径。
 
 ## 1. 工具的职责
 
@@ -210,14 +224,20 @@ xhpc transfer wait "$TRANSFER_ID"
 
 上传、下载、目录同步默认立即返回传输 ID。daemon 继续已发起的传输，CLI 或 Agent 结束不影响它。`--wait` 等待该次任务完成。进度提供已传字节、速度、状态和可用的剩余时间估计。退出 daemon 前提示正在进行的传输，退出后记录为中断，后续可显式续传。
 
-`push` 和 `sync` 上传，`pull` 下载。目录传输复制目录内容。使用 `--include`、`--exclude` 选择相对路径，可重复传入。默认使用内置 SFTP，按文件大小和修改时间比较，`--verify` 增加 SHA-256 校验。`transfer cancel ID` 取消，`transfer resume ID` 显式续传。续传前检查源清单、目标和暂存内容。两端均有兼容的 rsync（3.2.3 或更新）且本地有 OpenSSH 时可指定 `--rsync`，先在 DTN 上用 SFTP 检查路径，再单独连接 DTN 执行差量同步，`--verify` 使用 rsync 校验。传输保留目标端的其他文件。DTN 不可用时报告错误，不自动改走登录节点。
+`push` 和 `sync` 上传，`pull` 下载。目录传输复制目录内容。使用 `--include`、`--exclude` 选择相对路径，可重复传入。默认使用内置 SFTP，按文件大小和修改时间比较，`--verify` 增加 SHA-256 校验。`transfer cancel ID` 取消，`transfer resume ID` 显式续传。续传前检查源清单、目标和暂存内容。传输保留目标端的其他文件。DTN 不可用时报告错误，不自动改走登录节点。
+
+每个 daemon 最多同时执行 4 个传输任务，其他任务排队，排队时可以直接取消。每个任务独立连接 DTN。目录扫描按路径顺序生成清单，最多同时检查 16 个目标文件，SFTP 的 SHA-256 比对最多同时处理 2 个文件。SFTP 上传允许最多 64 个写请求在途，写入暂存文件并确认完成后再替换目标。续传先比对暂存文件与源文件的前缀。
+
+普通上传和续传等待 SFTP 写入与关闭确认，检查暂存文件后再改名，不逐文件请求 `fsync`。rsync 沿用默认写入策略。编辑保存时，若 DTN 支持 `fsync@openssh.com`，对同目录暂存文件请求一次 `fsync`，失败则保留原件。`--verify` 检查内容，不能保证断电后数据仍在。学校不提供历史版本恢复，请单独备份重要文件。
+
+`--rsync` 需要本地 OpenSSH 和两端兼容的 rsync，支持学校 DTN 的 3.1.3。先通过 SFTP 检查路径和文件清单，正式传输时补齐目标目录，再通过独立的 SSH 连接执行差量同步。`--verify` 由两端 rsync 分别计算校验值，避免先下载远端文件。校验结束后按 rsync 实际报告的变更更新文件数和逻辑字节数，仅更新时间的文件计为变更，数据量为零。`--dry-run` 不创建目录，单文件的目标父目录缺失时直接返回预检清单。
 
 FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，排除输出、缓存和本地凭据。`.env` 不上传。下载结果可只选 CSV、JSON 等文件，避免带回整个权重目录。
 
 ## 6. 托盘、网页与安全边界
 
 - macOS 原生菜单栏和 Windows 系统托盘随 daemon 出现，菜单只有 Login / DTN 连接状态、打开 Dashboard、退出。两条连接都断开时图标仍保留。
-- Dashboard 仅监听本机回环地址，校验本地访问凭据和请求来源。展示作业、历史、排队原因、批次和依赖、日志、资源、目录、传输和连接状态。网页仅允许发起需本机确认的上传和下载请求，不提供命令执行、作业提交、取消或终端输入。日志按不可信文本转义。
+- Dashboard 仅监听本机回环地址，校验本地访问凭据和请求来源。展示作业、历史、排队原因、批次和依赖、日志、资源、目录、传输和连接状态。普通上传和下载需本机确认。单独授权编辑后，网页可读取全文并提交修改，无权选择本机路径。网页不提供命令执行、作业提交、取消或终端输入。日志按不可信文本转义。
 - 本地 IPC 仅限当前系统用户。按可信配置分别授予查询、传输、提交、作业控制和任意 Shell 权限。只读配置不能通过 `exec`、PTY 或原生命令透传绕过限制。
 - 优先支持 SSH Agent、密钥和系统凭据库，兼容从受信任的本地 `.env` 读取 `HPC_USERNAME` 和 `HPC_PASSWORD`。分别校验登录节点和 DTN 主机密钥。认证失败不反复尝试，密码不进入参数、MCP 请求、日志和持久化记录。
 
