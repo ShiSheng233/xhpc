@@ -1,10 +1,10 @@
 # xhpc · XJTLU HPC 客户端设计
 
-项目、CLI 和 MCP 服务名称为 `xhpc`。Linux 可部署纯后台服务，macOS 和原生 Windows 提供可选的 `XJTLU HPC` 托盘。
+完整构建仅通过 macOS Homebrew 提供。以下为源码构建说明。Linux 可部署纯后台服务，macOS 和原生 Windows 可启用 `XJTLU HPC` 托盘。
 
 | 构建命令 | 功能 |
 |---|---|
-| `cargo build --release --locked --no-default-features` | 纯后台服务、CLI 和 MCP，无 HTTP 监听。Linux 用户服务安装见 [README](README.md) |
+| `cargo build --release --locked --no-default-features` | 纯后台服务、CLI 和 MCP，无 HTTP 监听 |
 | `cargo build --release --locked --no-default-features --features dashboard` | 另含本机网页看板，无托盘和系统文件选择器，可用 `xhpc dashboard --print-url` 获取本机访问地址 |
 | `cargo build --release --locked` | 默认启用 `tray`，包含 `dashboard`。原生托盘仅在 macOS 和 Windows 构建，Linux 仅带看板 |
 
@@ -39,6 +39,27 @@ cargo run -- dashboard
 cargo run -- daemon stop
 ```
 
+### Linux 纯后台服务
+
+在 Linux 上用 Rust 工具链、C 编译器、make 和 curl 从源码构建。纯后台版无需桌面环境、Node.js 或 pnpm。默认登录和 rsync 传输使用 OpenSSH 客户端。
+
+```sh
+make linux
+mkdir -p ~/.local
+tar -xzf target/release/xhpc-0.1.0-linux-$(uname -m).tar.gz -C ~/.local
+```
+
+将 `~/.local/bin` 加入 `PATH`。默认由首次需要服务的命令启动 daemon。MCP 使用 `~/.local/bin/xhpc` 的完整绝对路径。若要改由 systemd 管理，先用 `xhpc daemon stop` 停止同一配置的已有实例。使用 SSH Agent 时需在用户服务环境中提供 `SSH_AUTH_SOCK`。
+
+```sh
+install -Dm644 ~/.local/share/xhpc/xhpc.service ~/.config/systemd/user/xhpc.service
+systemctl --user daemon-reload
+systemctl --user enable --now xhpc.service
+xhpc status
+```
+
+用 `systemctl --user restart xhpc` 加载配置变更，用 `journalctl --user -u xhpc` 查看日志。用户服务停止后，调用需要后台服务的命令仍会自动启动独立实例。若需退出登录后继续运行，可由管理员为该用户启用 linger。
+
 ### 当前 CLI 配置
 
 从用户配置目录的 `xhpc/config.toml` 读取覆盖项（macOS 为 `~/Library/Application Support/xhpc/config.toml`，Linux 默认为 `~/.config/xhpc/config.toml`，Windows 为 `%APPDATA%\xhpc\config.toml`），也可用 `--config FILE` 指定可信文件。`xhpc config` 显示合并后的配置。默认只有 `[permissions]` 中的 `query` 开启。可分别启用 `transfer`、`edit`、`submit`、`control` 和 `shell`。`shell` 允许执行任意远端命令。`scontrol` 只读入口为 `show`、`ping` 和 `version`。修改可信配置后用同一个 `--config` 路径执行 `daemon stop`，下次调用会使用新设置。
@@ -69,6 +90,7 @@ port = 1080
 `dashboard` 打开本机看板。`dashboard --print-url` 输出含临时访问凭据的链接，请勿分享。页面打开后凭据只保存在当前页面内存中，重新载入时请从托盘或命令行重新打开。
 顶栏可切换中文和英文、暂停自动刷新或立即刷新。侧栏可切换系统、浅色和深色主题。切换语言不改变当前查询或日志位置。
 历史记录默认每页 10 条，可切换到 20 或 50 条。筛选覆盖所有已查询的记录，翻页不发起新的集群查询。作业排队、配置或运行期间，首次读取的日志文件尚未生成时，网页会按刷新设置等待，`logs -f` 会继续跟随，`xhpc_logs` 返回 `waiting = true`。
+顶栏显示校区、登录节点和 DTN。官方域名按角色校验，不能互换。自定义路由显示为自定义集群。依赖图使用 [Dagre](https://github.com/dagrejs/dagre) 在本机布局，展示当前页作业或单个作业的直接关联。已结束作业缺失实时依赖时，可从本地批次记录恢复提交时的依赖。图最多显示 40 个节点和 64 条边，未查询到状态的作业仍可点击查看详情。
 
 文件浏览器从远端主目录开始，每次列出 100 项。可输入 `~/目录` 或绝对路径。启用 `permissions.query` 和 `permissions.transfer` 且托盘运行时，可点「上传文件」选择本机文件，或点远端文件旁的「下载」选择保存位置。请在系统对话框中确认来源和目标，同名文件可能被替换。daemon 通过 SFTP 与 DTN 直接传输，网页不接收文件内容，也不能指定本地路径。关闭网页不影响已经开始的传输，可在「文件传输」查看进度。
 
@@ -79,6 +101,8 @@ port = 1080
 同时开启 `query`、`transfer` 和 `edit` 后，看板预览页和 `xhpc edit` 可编辑不超过 2 MiB 的 UTF-8 普通文件。打开时从 DTN 读取完整文件，保存时重新连接 DTN。编辑期间无需保持连接。编辑遵守预览和上传的路径限制，不接受符号链接、含 NUL 的文件、所有者不可写的文件或带特殊权限位的文件。
 
 保存前会校验暂存内容并核对原路径、内容、所有者、组和权限。若 daemon 已重启，旧版本也需要重新打开。DTN 必须支持 `posix-rename@openssh.com`，且同目录新文件必须能保留原所有者和组。替换会保留普通权限位和执行位。替换生成新 inode，无法保证保留额外 ACL、扩展属性或硬链接关系。外部程序仍可能在最后一次核对与重命名之间改写文件，避免同时使用多个工具写入同一路径。
+
+同一 daemon 内，尚未确定最终文件名的排队上传按目标目录保护，解析路径后按实际范围判断冲突。保存回执丢失时只回读核对。内容吻合时网页以本次提交的版本为基准，保存期间继续输入的内容仍是未保存的修改。核对失败时保留草稿。外部程序和其他 daemon 不共享路径保护。
 
 ## 1. 工具的职责
 
@@ -200,13 +224,16 @@ CLI 保留 `sinfo`、`squeue`、`sacct`、`scontrol`、`sbatch`、`scancel` 的�
 | `xhpc_files` | 列目录、查看元数据、有界读取文件 |
 | `xhpc_transfer`、`xhpc_transfers` | 发起传输，按 ID 查询、取消或续传 |
 | `xhpc_resources` | 查询分区、节点、QoS、账户和存储配额 |
+| `xhpc_preflight` | 检查远端脚本、工作目录、项目同步、存储配额、资源申请和同名排队作业 |
+| `xhpc_results_pull` | 根据本地批次记录和项目 `[results]` 配置发起下载，返回每项的传输 ID 或错误 |
 | `xhpc_sbatch` | 原生参数数组加远端脚本路径或 stdin 脚本，返回作业号和调度器警告 |
 | `xhpc_jobs`、`xhpc_logs` | 当前队列、历史、依赖、排队原因、日志定位和增量读取 |
 | `xhpc_scancel` | 显式取消指定作业，支持数组子任务 ID |
 
 ### 提交、等待和排错
 
-- 普通 `sbatch` 使用远端现有文件，不隐式上传、切换版本或改写 `#SBATCH`。临时脚本允许从 stdin 提交。可选 `--group` 只写本地批次标签，CLI、MCP 和网页共享；已有作业也能按 ID 补入。依赖和数组直接交给 Slurm。
+- 普通 `sbatch` 使用远端现有文件，不隐式上传、切换版本或改写 `#SBATCH`。临时脚本允许从 stdin 提交。`--group` 在收到作业号后记录本地批次、提交时间、工作目录、可识别的脚本路径、资源选项和依赖，可用 `--revision` 和 `--output-dir` 补充版本与输出目录。不保存 stdin 脚本、环境变量或完整命令。已有作业可按 ID 补入分组。
+- `preflight SCRIPT [--cwd DIR]` 读取远端脚本开头的 `#SBATCH` 指令，不执行脚本。检查时使用当前用户的权限、分区、QoS、GPU 配置容量和存储配额。GPU 容量不代表当前空闲数量。已配置同步目录时，按大小和修改时间预演 SFTP 上传，否则仅检查 DTN 的 SFTP 主目录。`ok` 为真表示工作目录和脚本可用且无明确失败，仍需逐项查看 `warn` 和 `unknown`。检查不保证调度器一定接受作业。
 - 用 `sbatch --parsable` 提取作业号，ID 按字符串处理，保留 `3337983_0` 这类数组标识。提交后连接中断且未收到确认时，返回 `submission_unknown`，交由 Agent 查询后决定下一步。
 - `xhpc wait` 仅在 CLI 中提供，调用者显式指定条件，例如 `xhpc wait 3338762 3338763 --until any-finished`。合并同批查询、限制频率。中止等待或 `xhpc logs ID -f` 只停止观察，不取消作业。
 - 当前状态查 `squeue`，详情查 `scontrol`，结束后查 `sacct`。队列消失而记账尚未可见时标明状态待确认。`COMPLETED` 和 `0:0` 只说明调度层完成，产物由 Agent 或项目脚本核对。
@@ -226,6 +253,8 @@ xhpc transfer wait "$TRANSFER_ID"
 
 `push` 和 `sync` 上传，`pull` 下载。目录传输复制目录内容。使用 `--include`、`--exclude` 选择相对路径，可重复传入。默认使用内置 SFTP，按文件大小和修改时间比较，`--verify` 增加 SHA-256 校验。`transfer cancel ID` 取消，`transfer resume ID` 显式续传。续传前检查源清单、目标和暂存内容。传输保留目标端的其他文件。DTN 不可用时报告错误，不自动改走登录节点。
 
+`sync` 和 `preflight` 的同步预演按本地 `.gitignore` 筛选，SFTP 与 rsync 共用同一清单。仓库内从最近的仓库根目录开始读取，仓库外从同步目录开始。子目录规则优先，已排除的目录不再遍历。忽略规则按路径应用，不查询 Git 索引或全局配置，已跟踪文件也受规则约束。`!` 仅撤销 Git 忽略规则，无法绕过项目过滤、凭据保护和 FYP 限制。`push` 和 `pull` 不读取 `.gitignore`。
+
 每个 daemon 最多同时执行 4 个传输任务，其他任务排队，排队时可以直接取消。每个任务独立连接 DTN。目录扫描按路径顺序生成清单，最多同时检查 16 个目标文件，SFTP 的 SHA-256 比对最多同时处理 2 个文件。SFTP 上传允许最多 64 个写请求在途，写入暂存文件并确认完成后再替换目标。续传先比对暂存文件与源文件的前缀。
 
 普通上传和续传等待 SFTP 写入与关闭确认，检查暂存文件后再改名，不逐文件请求 `fsync`。rsync 沿用默认写入策略。编辑保存时，若 DTN 支持 `fsync@openssh.com`，对同目录暂存文件请求一次 `fsync`，失败则保留原件。`--verify` 检查内容，不能保证断电后数据仍在。学校不提供历史版本恢复，请单独备份重要文件。
@@ -233,6 +262,10 @@ xhpc transfer wait "$TRANSFER_ID"
 `--rsync` 需要本地 OpenSSH 和两端兼容的 rsync，支持学校 DTN 的 3.1.3。先通过 SFTP 检查路径和文件清单，正式传输时补齐目标目录，再通过独立的 SSH 连接执行差量同步。`--verify` 由两端 rsync 分别计算校验值，避免先下载远端文件。校验结束后按 rsync 实际报告的变更更新文件数和逻辑字节数，仅更新时间的文件计为变更，数据量为零。`--dry-run` 不创建目录，单文件的目标父目录缺失时直接返回预检清单。
 
 FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，排除输出、缓存和本地凭据。`.env` 不上传。下载结果可只选 CSV、JSON 等文件，避免带回整个权重目录。
+
+`--project FILE` 中的 `[sync]` 过滤上传，`[results]` 指定独立的下载目录和过滤规则。旧项目的顶层 `include` 和 `exclude` 仍可用，不能与 `[sync]` 混用。显式 `--include` 替代相应默认值，`--exclude` 追加排除项。普通 `pull` 省略路径时使用 `[results]` 的根目录，未配置时沿用顶层路径。
+
+`results pull --group NAME` 要求项目中有 `[results]`。仅下载批次中已记录的输出路径，保留相对目录，每个输出目录单独应用过滤规则。根目录和输出路径请一致使用 `~/` 或绝对路径。没有记录、超出指定根目录、目标重叠或仅大小写不同会报错。支持 `--wait`、`--dry-run`、`--verify` 和 `--rsync`。批次读取需要查询权限，下载与预演需要传输权限。
 
 ## 6. 托盘、网页与安全边界
 
@@ -257,7 +290,7 @@ FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，
 | 接口与运行时 | `clap`、官方 `rmcp`、`tokio`、`serde`、`schemars` |
 | SSH 与传输 | `russh`、`russh-sftp`，允许调用系统 OpenSSH、rsync |
 | 本地通信 | `interprocess`，macOS 用 Unix domain socket，Windows 用 named pipe |
-| 配置和凭据 | `toml`、`keyring`、`dotenvy`。用户目录仅保存必要的批次标签与传输恢复信息 |
+| 配置和凭据 | `toml`、`keyring`、`dotenvy`。用户目录保存批次记录与传输恢复信息 |
 | 桌面 | `tray-icon`、`muda`，终端用 `crossterm` |
 | 本地网页 | `axum` 提供只读查询和本机文件传输请求，React、shadcn/ui 和 Tailwind CSS 通过 Vite 打包，运行时不访问 CDN |
 

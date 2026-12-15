@@ -1,74 +1,45 @@
 # xhpc
 
-*xhpc is all you need.*
-
-更方便地管理你在 XJTLU HPC 集群上的作业和文件。
+xhpc 是西交利物浦大学（XJTLU）HPC 集群的 SSH 和 Slurm 客户端。用菜单栏看板查看作业依赖、日志和文件，用命令行或 MCP 提交作业、同步代码和下载结果。
 
 ## 安装
 
-### macOS
-
-支持 Apple Silicon 和 macOS 13 及以上版本。Homebrew 会同时安装 `XJTLU HPC.app` 和 `xhpc` 命令。
+**目前仅通过 macOS Homebrew 提供完整构建**，支持搭载 Apple Silicon 的 Mac，系统要求为 macOS 13 或更高版本。
 
 ```sh
 brew install --cask shisheng233/tap/xhpc
 ```
 
-也可从 [Releases](https://github.com/ShiSheng233/xhpc/releases/latest) 下载应用。
+Homebrew 会安装菜单栏应用 `XJTLU HPC.app` 和 `xhpc` 命令。完整构建包含本地看板、后台服务、CLI、MCP、SFTP 和 rsync，无需单独安装传输工具。其他平台需自行从源码构建，见 [开发文档](DESIGN.md)。
 
-macOS 应用和下方的 Linux 后台包都自带 SFTP 和 rsync，无需另装 rsync。文件传输默认使用 SFTP，`push`、`pull`、`sync` 可加 `--rsync` 通过 OpenSSH 做增量传输。学校 DTN 已提供远端 rsync。
+## 首次连接
 
-### Linux 纯后台服务
-
-纯后台版保留 CLI、MCP、SSH 和文件传输，只通过本机 Unix socket 提供服务，无需桌面环境、Node.js 或 pnpm。默认登录和 rsync 传输使用 OpenSSH 客户端。用 Rust 工具链、C 编译器、make 和 curl 在源码根目录构建。已有对应架构的压缩包时，直接执行解压命令即可。
-
-```sh
-make linux
-mkdir -p ~/.local
-tar -xzf target/release/xhpc-0.1.0-linux-$(uname -m).tar.gz -C ~/.local
-```
-
-将 `~/.local/bin` 加入 `PATH`。默认由首次需要服务的命令启动 daemon。也可用 systemd 管理常驻服务。切换前先用 `xhpc daemon stop` 停止同一配置的已有实例。
-
-```sh
-install -Dm644 ~/.local/share/xhpc/xhpc.service ~/.config/systemd/user/xhpc.service
-systemctl --user daemon-reload
-systemctl --user enable --now xhpc.service
-xhpc status
-```
-
-用 `systemctl --user restart xhpc` 加载配置变更，用 `journalctl --user -u xhpc` 查看日志。用户服务停止后，调用需要后台服务的命令仍会自动启动独立实例。若需退出登录后继续运行，可由管理员为该用户启用 linger。
-
-## 连接集群
-
-在用户配置文件中填写集群用户名。macOS 使用 `~/Library/Application Support/xhpc/config.toml`，Linux 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/xhpc/config.toml`。默认使用 SSH Agent 或默认密钥。systemd 用户服务使用的 Agent 需在服务环境中提供 `SSH_AUTH_SOCK`。
+连接校园网或 aTrust，在 `~/Library/Application Support/xhpc/config.toml` 中填写集群用户名。默认使用 SSH Agent 或默认密钥。
 
 ```toml
 [auth]
 username = "your_username"
 ```
 
-使用密码时，可在 `[auth]` 下设置 `env_file`，指向含 `HPC_USERNAME` 和 `HPC_PASSWORD` 的文件，路径需为绝对路径，建议权限为 `0600`。macOS 也可改用 `keyring = true`，并在钥匙串中保存服务名为 `xhpc`、账户为集群用户名的密码。两种密码来源只能选一种。
+使用密码时，在 `[auth]` 下设置 `keyring = true`，并在 macOS 钥匙串中保存服务名为 `xhpc`、账户为集群用户名的密码。也可以用 `env_file` 指定含 `HPC_USERNAME` 和 `HPC_PASSWORD` 的文件，使用绝对路径并将权限设为 `0600`。两种密码来源只能选一种。
 
-连接前请确认校园网或 aTrust 可用。校外访问建议配合 [zju-connect](https://github.com/Mythologyli/zju-connect) 使用。
+默认连接 SIP。使用 XEC 时，将 `[login]` 的 `host` 设为 `"xeclogin.hpc.xjtlu.edu.cn"`，xhpc 会自动选择对应的数据传输节点（DTN）。两个校区的 [GPFS 存储相互独立](https://hpc.xjtlu.edu.cn/system/)。
 
-首次连接前，请核验登录节点和传输节点的 SSH 主机密钥，并将其保存到 `~/.ssh/known_hosts`。
+首次连接前，请核验登录节点和 DTN 的 SSH 主机密钥并保存到 `~/.ssh/known_hosts`。校外访问可配合 [zju-connect](https://github.com/Mythologyli/zju-connect) 使用。
 
 ```sh
 xhpc connect         # 登录集群
-xhpc dashboard       # 打开本地看板（需构建 dashboard）
+xhpc dashboard       # 打开本地看板
 xhpc jobs            # 查看作业队列
 xhpc jobs --history  # 查看历史作业
 xhpc status          # 查看连接状态
 ```
 
-默认连接 SIP。使用 XEC 时，将 `[login]` 的 `host` 设为 `"xeclogin.hpc.xjtlu.edu.cn"`，未指定 `[transfer].host` 时会自动使用 `xecdtn.hpc.xjtlu.edu.cn`。两个校区的 [GPFS 存储相互独立](https://hpc.xjtlu.edu.cn/system/)，请为不同校区使用各自的配置文件和主机密钥记录。
-
-默认只允许查询。需要其他操作时，在 `[permissions]` 下按需开启 `transfer`（文件传输）、`submit`（提交作业）、`control`（控制作业）或 `shell`（执行任意远程命令）。改完配置后运行 `xhpc daemon stop`，下次调用会加载新配置。
+默认只允许查询。按需在 `[permissions]` 下开启 `transfer`（文件传输）、`submit`（提交作业）、`control`（控制作业）或 `shell`（执行任意远程命令）。修改配置后运行 `xhpc daemon stop`，下次调用会自动加载新配置。
 
 ## 文件传输
 
-单个文件可直接上传或下载。更新已有目录或大文件时，建议用 `--rsync`。加 `--verify` 可发现大小和修改时间都没变的内容差异。目录同步保留目标端的其他文件。
+默认通过 DTN 使用 SFTP。更新已有目录或大文件时，可加 `--rsync` 做增量传输。`--verify` 可发现大小和修改时间都没变的内容差异。目录同步保留目标端的其他文件。
 
 ```sh
 xhpc push ./input.csv '~/Datasets/input.csv' --wait
@@ -77,7 +48,47 @@ xhpc sync ./src/ '~/FYP/main/src/' --rsync --verify --dry-run
 xhpc sync ./src/ '~/FYP/main/src/' --rsync --verify
 ```
 
-去掉 `--dry-run` 后开始传输。未指定 `--wait` 时返回任务 ID，可用 `xhpc transfers` 查看进度，`xhpc transfer cancel ID` 取消，`xhpc transfer resume ID` 续传。最多同时运行 4 个传输任务。
+`--dry-run` 会连接 DTN 预览变更。去掉它即可开始传输。未指定 `--wait` 时命令会返回任务 ID，最多同时运行 4 个任务。
+
+```sh
+xhpc transfers           # 查看进度
+xhpc transfer cancel ID  # 取消
+xhpc transfer resume ID  # 续传
+```
+
+`sync` 默认遵守本地 `.gitignore`，跳过 `.git`，支持子目录规则和 `!` 反选。同步仓库中的 `src/` 时也会读取仓库根目录的规则。`--include` 不会强制上传被忽略的文件。需要单独上传时可用 `push`。`pull` 不受影响。
+
+## 检查脚本和回收实验结果
+
+用 `--project` 显式指定项目文件。以下 `project.toml` 将上传代码和下载结果的规则分开。本地相对路径以项目文件所在目录为准。
+
+```toml
+cwd = "~/FYP/main"
+local = "."
+remote = "~/FYP/main"
+
+[sync]
+include = ["src/**", "scripts/**"]
+exclude = ["__pycache__", "outputs"]
+
+[results]
+remote = "~/FYP/main/src/outputs"
+local = "results"
+include = ["*.csv", "*.json"]
+```
+
+```sh
+xhpc --project project.toml sync --dry-run
+xhpc --project project.toml sync --wait
+xhpc --project project.toml preflight scripts/train.slurm
+xhpc --project project.toml sbatch --group baseline --revision "$(git rev-parse HEAD)" \
+  --output-dir '~/FYP/main/src/outputs/run1' scripts/train.slurm
+xhpc jobs --group baseline --history --json
+xhpc --project project.toml results pull --group baseline --dry-run
+xhpc --project project.toml results pull --group baseline --wait
+```
+
+`preflight` 只检查，不提交。请查看报告中的校区、`warn` 和 `unknown`。`--revision` 和 `--output-dir` 只记在本地，不切换代码版本，也不修改脚本的输出位置。上例假设脚本将结果写入 `run1`，下载时保留该子目录。看板的作业队列、历史记录和详情可查看批次和依赖关系。
 
 ## 编辑远端文件
 
@@ -90,9 +101,9 @@ transfer = true
 edit = true
 ```
 
-看板中打开「文件」，点击文件名，在预览页选择「编辑」。使用 `Ctrl+S` 或 `⌘S` 保存到原路径。编辑无需托盘。支持现有的 UTF-8 普通文本文件，最大 2 MiB。受保护的路径、符号链接和超出 FYP 上传范围的文件不可编辑。
+在看板的「文件浏览器」中点击文件名，选择「编辑」，按 `⌘S` 保存到原路径。支持最大 2 MiB 的现有 UTF-8 文本文件。受保护的路径、符号链接和超出 FYP 上传范围的文件不可编辑。
 
-纯后台版也可从终端编辑。按顺序使用 `VISUAL`、`EDITOR`，都未设置时在 Unix 上使用 `vi`，在 Windows 上使用记事本。图形编辑器需等待文件关闭，例如 `code --wait`。
+也可以从终端编辑。xhpc 依次查找 `VISUAL`、`EDITOR`，都未设置时使用 `vi`。图形编辑器需等待文件关闭，例如 `code --wait`。
 
 ```sh
 xhpc edit '~/FYP/main/scripts/train.sh'
@@ -101,9 +112,11 @@ VISUAL='code --wait' xhpc edit '~/FYP/main/src/train.py'
 
 CLI 在私有临时目录中打开副本。编辑器正常退出且内容有变化时，才会写回远端。若远端版本已变，保存会停止。网页保留当前草稿，CLI 会显示保留的本地副本路径。请比对远端最新版本后再合并修改。
 
+上传或同步排队期间，编辑与上传目标重叠的文件会被拦截。若保存回执丢失，网页和 CLI 会重新读取远端内容核对，不会自动再次写入。核对失败时请保留草稿，网页可点击「核对远端文件」。
+
 ## MCP
 
-下例使用 Homebrew 安装路径。Linux 请改成用户目录下 `~/.local/bin/xhpc` 的完整绝对路径。
+在 MCP 客户端中添加以下配置。若 Homebrew 安装在自定义目录，用 `command -v xhpc` 查到的路径替换 `command`。
 
 ```json
 {
@@ -116,4 +129,4 @@ CLI 在私有临时目录中打开副本。编辑器正常退出且内容有变�
 }
 ```
 
-更多命令见 `xhpc --help`。代理设置、Windows 构建和开发说明见 [DESIGN.md](DESIGN.md)。
+更多命令见 `xhpc --help`。代理设置和源码构建步骤见 [开发文档](DESIGN.md)。
