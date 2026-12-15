@@ -8,7 +8,7 @@ pub struct Cli {
     /// Trusted user TOML. Never auto-discovered in the working directory.
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
-    /// Project defaults for working directory and sync paths only.
+    /// Project campus constraint, working directory and transfer settings.
     #[arg(long, global = true, value_name = "FILE")]
     pub project: Option<PathBuf>,
     /// Preview commands offline. Transfer previews contact only the DTN.

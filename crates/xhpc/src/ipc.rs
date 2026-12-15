@@ -148,6 +148,8 @@ impl Client {
             .transpose()
             .map_err(|e| format!("cannot open config: {e}"))?;
         let config = Config::load(file.as_deref())?;
+        let project = Project::load(project.as_deref())?;
+        project.check_campus(&config)?;
         let home = dirs::home_dir().ok_or("no home directory")?;
         let profile = hex::encode(Sha256::digest(
             file.as_deref()
@@ -161,7 +163,7 @@ impl Client {
         ));
         Ok(Self {
             config: Arc::new(config),
-            project: Arc::new(Project::load(project.as_deref())?),
+            project: Arc::new(project),
             dir,
             file,
             fingerprint,

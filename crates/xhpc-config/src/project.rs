@@ -1,7 +1,7 @@
 //! Untrusted project-level configuration.
 //!
-//! A project file may only suggest a remote working directory, sync paths and
-//! filter rules. It can never name credentials, hosts or permissions, and it
+//! A project may constrain the expected campus and suggest paths and filters.
+//! It can never name credentials, hosts or permissions, and it
 //! is loaded only when explicitly requested: an absent `--project` yields
 //! inert defaults and no directory is searched implicitly.
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Project {
+    pub campus: Option<String>,
     /// Remote working directory for commands run in this project.
     pub cwd: Option<String>,
     /// Local sync root. Relative paths resolve against the project file's
@@ -43,6 +44,18 @@ pub struct Results {
 }
 
 impl Project {
+    pub fn check_campus(&self, config: &super::Config) -> Result<(), String> {
+        let actual = config.campus();
+        if let Some(expected) = &self.campus
+            && !expected.eq_ignore_ascii_case(actual)
+        {
+            return Err(format!(
+                "project requires campus {expected}, configured login and DTN identify {actual}. Select the matching trusted --config"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn roots(&self, pull: bool) -> (Option<&Path>, Option<&str>) {
         if pull && let Some(results) = &self.results {
             return (Some(&results.local), Some(&results.remote));
@@ -98,6 +111,13 @@ impl Project {
     }
 
     fn validate(self) -> Result<Self, String> {
+        if self
+            .campus
+            .as_deref()
+            .is_some_and(|c| !c.eq_ignore_ascii_case("sip") && !c.eq_ignore_ascii_case("xec"))
+        {
+            return Err("project campus must be SIP or XEC".into());
+        }
         for (field, value) in [("cwd", &self.cwd), ("remote", &self.remote)] {
             if let Some(value) = value {
                 validate_remote_path(field, value)?;
@@ -128,6 +148,21 @@ fn validate_remote_path(field: &str, value: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn campus_only_constrains_the_trusted_pair() {
+        let sip = super::super::Config::parse("").unwrap();
+        let xec = super::super::Config::parse("[login]\nhost='xeclogin.hpc.xjtlu.edu.cn'").unwrap();
+        let custom = super::super::Config::parse("[transfer]\nhost='files.example.org'").unwrap();
+        for (name, expected, wrong) in [("sip", &sip, &xec), ("XEC", &xec, &sip)] {
+            let project = Project::parse(&format!("campus='{name}'"), None).unwrap();
+            project.check_campus(expected).unwrap();
+            assert!(project.check_campus(wrong).is_err());
+            assert!(project.check_campus(&custom).is_err());
+        }
+        Project::default().check_campus(&custom).unwrap();
+        assert!(Project::parse("campus='custom'", None).is_err());
+    }
 
     #[test]
     fn absent_path_yields_inert_defaults() {
