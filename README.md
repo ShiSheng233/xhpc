@@ -37,6 +37,8 @@ xhpc jobs --history  # 查看历史作业
 xhpc status          # 查看连接状态
 ```
 
+默认连接 SIP。使用 XEC 时，将 `[login]` 的 `host` 设为 `"xeclogin.hpc.xjtlu.edu.cn"`，未指定 `[transfer].host` 时会自动使用 `xecdtn.hpc.xjtlu.edu.cn`。两个校区的 [GPFS 存储相互独立](https://hpc.xjtlu.edu.cn/system/)，请为不同校区使用各自的配置文件和主机密钥记录。
+
 默认只允许查询。需要其他操作时，在 `[permissions]` 下按需开启 `transfer`（文件传输）、`submit`（提交作业）、`control`（控制作业）或 `shell`（执行任意远程命令）。改完配置后运行 `xhpc daemon stop`，下次调用会加载新配置。
 
 ## MCP

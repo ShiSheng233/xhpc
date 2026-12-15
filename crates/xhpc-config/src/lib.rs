@@ -9,6 +9,11 @@ pub use project::Project;
 
 pub const TRAY_NAME: &str = "XJTLU HPC";
 
+const SIP_LOGIN: &str = "login.hpc.xjtlu.edu.cn";
+const SIP_DTN: &str = "dtn.hpc.xjtlu.edu.cn";
+const XEC_LOGIN: &str = "xeclogin.hpc.xjtlu.edu.cn";
+const XEC_DTN: &str = "xecdtn.hpc.xjtlu.edu.cn";
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
     pub tray: Tray,
@@ -119,14 +124,14 @@ impl Default for Config {
             },
             login: Login {
                 endpoint: Endpoint {
-                    host: "login.hpc.xjtlu.edu.cn".into(),
+                    host: SIP_LOGIN.into(),
                     port: 22,
                 },
                 idle_timeout: "15m".into(),
                 native: cfg!(windows),
             },
             transfer: Endpoint {
-                host: "dtn.hpc.xjtlu.edu.cn".into(),
+                host: SIP_DTN.into(),
                 port: 22,
             },
             proxy: None,
@@ -239,7 +244,20 @@ impl Overlay {
         config.login.idle_timeout = self.login.idle_timeout.unwrap_or(config.login.idle_timeout);
         config.login.native = self.login.native.unwrap_or(config.login.native);
         config.tray.name = self.tray.name.unwrap_or(config.tray.name);
-        config.transfer.host = self.transfer.host.unwrap_or(config.transfer.host);
+        // Login-side previews and DTN writes must address the same GPFS namespace.
+        let login = &config.login.endpoint.host;
+        if let Some(host) = self.transfer.host {
+            if login.eq_ignore_ascii_case(SIP_LOGIN) && host.eq_ignore_ascii_case(XEC_DTN)
+                || login.eq_ignore_ascii_case(XEC_LOGIN) && host.eq_ignore_ascii_case(SIP_DTN)
+            {
+                return Err(
+                    "login.host and transfer.host must use the same campus (SIP or XEC)".into(),
+                );
+            }
+            config.transfer.host = host;
+        } else if login.eq_ignore_ascii_case(XEC_LOGIN) {
+            config.transfer.host = XEC_DTN.into();
+        }
         config.transfer.port = self.transfer.port.unwrap_or(config.transfer.port);
         config.proxy = self.proxy;
         config.auth = self.auth;
@@ -424,6 +442,24 @@ mod tests {
         assert_eq!(config.login.endpoint.host, "login.example.invalid");
         assert_eq!(config.login.endpoint.port, 22);
         assert_eq!(config.login.idle_timeout, "15m");
+    }
+
+    #[test]
+    fn campus_login_selects_its_own_storage_and_respects_custom_routes() {
+        for (login, dtn, other) in [(SIP_LOGIN, SIP_DTN, XEC_DTN), (XEC_LOGIN, XEC_DTN, SIP_DTN)] {
+            let settings = format!(
+                "[login]\nhost='{}'\n[transfer]\nport=2222",
+                login.to_uppercase()
+            );
+            let config = Config::parse(&settings).unwrap();
+            assert_eq!(config.transfer.host, dtn);
+            assert_eq!(config.transfer.port, 2222);
+            let mismatch = Config::parse(&format!("{settings}\nhost='{other}'")).unwrap_err();
+            assert!(mismatch.contains("same campus"));
+            let custom =
+                Config::parse(&format!("{settings}\nhost='transfer.example.org'")).unwrap();
+            assert_eq!(custom.transfer.host, "transfer.example.org");
+        }
     }
 
     #[test]

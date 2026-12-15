@@ -100,6 +100,8 @@ port = 1080
 
 用户级配置保存可信主机、认证来源、权限、超时和交互预设。以下 `15m` 是建议的初始空闲时长，`30m` 是示例作业时限，二者互不影响。
 
+校内登录节点与 DTN 共享同一校区的 [GPFS 文件系统](https://hpc.xjtlu.edu.cn/system/)。默认使用 SIP。将 `login.host` 设为 `xeclogin.hpc.xjtlu.edu.cn` 时，省略 `transfer.host` 即可使用 XEC 的 `xecdtn.hpc.xjtlu.edu.cn`。两个校区的存储相互独立，混用不同校区的官方登录节点和 DTN 会报错。自定义主机名仍按显式配置连接，请自行确认存储一致。
+
 ```toml
 [tray]
 name = "XJTLU HPC"
