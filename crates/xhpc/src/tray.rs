@@ -197,13 +197,12 @@ fn choose_file(prompt: crate::service::TransferPrompt) {
 }
 
 fn confirm_quit(name: &str, active: usize) -> AsyncMessageDialog {
-    let noun = if active == 1 { "transfer" } else { "transfers" };
     AsyncMessageDialog::new()
         .set_title(format!("Quit {name}?"))
         .set_level(MessageLevel::Warning)
         .set_buttons(MessageButtons::YesNo)
         .set_description(format!(
-            "Quitting will interrupt {active} active {noun}. You can resume later. Quit anyway?"
+            "Quitting interrupts active transfers, file saves and port forwarding ({active} active). Quit anyway?"
         ))
 }
 

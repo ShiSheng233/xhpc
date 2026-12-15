@@ -6,6 +6,7 @@ mod editor;
 mod ipc;
 mod mcp;
 mod preflight;
+mod report;
 mod results;
 mod service;
 #[cfg(native_tray)]
@@ -427,6 +428,38 @@ async fn execute(cli: Cli) -> Result<i32, String> {
             }
             return print_data(&data);
         }
+        Command::Usage { id, json } => {
+            let data = client.call(Request::Usage(ById { id })).await?;
+            if json {
+                return print_data(&data);
+            }
+            report::usage(&data);
+            return Ok(0);
+        }
+        Command::Why { id, json } => {
+            let data = client.call(Request::Why(ById { id })).await?;
+            if json {
+                return print_data(&data);
+            }
+            report::why(&data);
+            return Ok(0);
+        }
+        Command::Tunnel {
+            action,
+            job_id,
+            port,
+            local_port,
+            node,
+        } => Request::Tunnel(match action {
+            Some(cli::TunnelAction::List) => Tunnel::List,
+            Some(cli::TunnelAction::Close { id }) => Tunnel::Close { id },
+            None => Tunnel::Open {
+                job_id: job_id.ok_or("missing job ID")?,
+                port: port.ok_or("missing --port")?,
+                local_port,
+                node,
+            },
+        }),
         Command::Jobs {
             ids,
             json,

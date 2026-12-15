@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use xhpc_client::{
     Login, Native, Plan, api::*, queries::Queries, terminal::Terminals,
-    transfer::Transfers as TransferManager,
+    transfer::Transfers as TransferManager, tunnel::Tunnels,
 };
 use xhpc_config::Config;
 
@@ -25,6 +25,7 @@ pub struct Service {
     connected: AtomicBool,
     sessions: Terminals,
     transfers: TransferManager,
+    tunnels: Tunnels,
     queries: Queries,
     #[cfg(feature = "dashboard")]
     pub url: OnceLock<String>,
@@ -44,6 +45,7 @@ impl Service {
         let service = Arc::new(Self {
             queries: Queries::new(login.clone(), dir)?,
             sessions: Terminals::new(login.clone()),
+            tunnels: Tunnels::default(),
             transfers: TransferManager::new(config, dir, config_path)?,
             #[cfg(native_tray)]
             connected: AtomicBool::new(false),
@@ -93,12 +95,16 @@ impl Service {
         (
             self.connected.load(Ordering::Relaxed),
             self.transfers.connected(),
-            self.transfers.active(),
+            self.transfers.active() + self.tunnels.active(),
         )
     }
     pub async fn shutdown(&self) {
         self.cancel.cancel();
-        tokio::join!(self.sessions.shutdown(), self.transfers.shutdown());
+        tokio::join!(
+            self.sessions.shutdown(),
+            self.transfers.shutdown(),
+            self.tunnels.shutdown()
+        );
         self.login.shutdown().await;
     }
     pub async fn call(&self, request: Request) -> Result<Value, String> {
@@ -131,6 +137,7 @@ impl Service {
                     "operations": self.login.operations(),
                     "shells": self.sessions.list(),
                     "transfers": self.transfers.list(),
+                    "tunnels": self.tunnels.list(),
                 }))
             }
             Request::Connect => {
@@ -147,10 +154,11 @@ impl Service {
             }
             Request::Stop { force } => {
                 let active = self.transfers.active();
+                let tunnels = self.tunnels.active();
                 let operations = self.login.operations();
-                if !force && (active > 0 || !operations.is_empty()) {
+                if !force && (active > 0 || tunnels > 0 || !operations.is_empty()) {
                     return Err(format!(
-                        "{active} active transfers, login channels {operations:?}. Use daemon stop --force to interrupt them"
+                        "{active} active transfers, {tunnels} tunnels, login channels {operations:?}. Use daemon stop --force to interrupt them"
                     ));
                 }
                 Ok(json!({"stopping":true}))
@@ -207,6 +215,9 @@ impl Service {
             Request::Files(input) => self.queries.files(input, max_file_bytes).await,
             Request::Edit(input) => self.transfers.edit(input).await,
             Request::Jobs(input) => self.queries.jobs(input, max_file_bytes).await,
+            Request::Usage(input) => self.queries.usage(&input.id).await,
+            Request::Why(input) => self.queries.why(&input.id).await,
+            Request::Tunnel(input) => self.tunnels.manage(config, input).await,
             Request::ExperimentOutputs { group } => self
                 .queries
                 .experiment_outputs(&group)
@@ -230,6 +241,8 @@ pub fn authorize(config: &Config, request: &Request) -> Result<(), String> {
         | Request::ShellRead(_)
         | Request::ShellWrite(_)
         | Request::ShellClose(_) => (p.shell, "shell"),
+        Request::Tunnel(Tunnel::Open { .. }) if !p.query => (false, "query"),
+        Request::Tunnel(_) => (p.tunnel, "tunnel"),
         Request::Edit(_) if !p.query => (false, "query"),
         Request::Edit(_) if !p.transfer => (false, "transfer"),
         Request::Edit(_) => (p.edit, "edit"),
@@ -245,6 +258,8 @@ pub fn authorize(config: &Config, request: &Request) -> Result<(), String> {
             return Plan::native(*tool, args.clone(), None)?.authorize(p);
         }
         Request::Jobs(_)
+        | Request::Usage(_)
+        | Request::Why(_)
         | Request::ExperimentOutputs { .. }
         | Request::Files(_)
         | Request::Resources(_)

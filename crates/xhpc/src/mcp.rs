@@ -131,6 +131,24 @@ impl Agent {
         self.invoke(Request::Jobs(input)).await
     }
     #[tool(
+        description = "Report Slurm accounting for one job or array task. Peak RSS is per task. Missing metrics are null."
+    )]
+    async fn xhpc_usage(&self, Parameters(input): Parameters<ById>) -> CallToolResult {
+        self.invoke(Request::Usage(input)).await
+    }
+    #[tool(
+        description = "Explain why a job or array task is pending, with scheduler evidence and suggested checks."
+    )]
+    async fn xhpc_why(&self, Parameters(input): Parameters<ById>) -> CallToolResult {
+        self.invoke(Request::Why(input)).await
+    }
+    #[tool(
+        description = "Open a loopback SSH tunnel to your running Slurm job, list tunnels or close by tunnel ID. The service must be reachable from the login node."
+    )]
+    async fn xhpc_tunnel(&self, Parameters(input): Parameters<Tunnel>) -> CallToolResult {
+        self.invoke(Request::Tunnel(input)).await
+    }
+    #[tool(
         description = "Locate and read job stdout or stderr. Pass the returned cursor to continue. Check reset after rotation. If waiting is true, the active job has not created its log yet."
     )]
     async fn xhpc_logs(&self, Parameters(input): Parameters<Logs>) -> CallToolResult {

@@ -77,6 +77,34 @@ pub enum Command {
         #[arg(long, requires = "group")]
         assign: bool,
     },
+    /// Show resource usage for one job or array task, including step memory peaks.
+    Usage {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explain the scheduler's pending reason for one job or array task.
+    Why {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forward a local port to a service on your running Slurm job.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
+    Tunnel {
+        #[command(subcommand)]
+        action: Option<TunnelAction>,
+        #[arg(required = true)]
+        job_id: Option<String>,
+        #[arg(long, required = true, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// Local loopback port. Defaults to --port, 0 chooses a free port.
+        #[arg(long)]
+        local_port: Option<u16>,
+        /// Select one of the job's allocated nodes.
+        #[arg(long)]
+        node: Option<String>,
+    },
     /// Poll Slurm until the requested condition. Interrupting never cancels jobs.
     Wait {
         #[arg(required = true, value_name = "JOB_ID")]
@@ -167,6 +195,14 @@ pub enum Command {
     },
     /// Cancel jobs using native scancel arguments.
     Scancel(NativeArgs),
+}
+
+#[derive(Subcommand)]
+pub enum TunnelAction {
+    /// List active loopback listeners.
+    List,
+    /// Close the listener and all active connections by tunnel ID.
+    Close { id: String },
 }
 
 #[derive(Subcommand)]
