@@ -242,6 +242,7 @@ async fn daemon(
     });
     #[cfg(native_tray)]
     let result = if !headless {
+        #[cfg(windows)]
         let state = service.clone();
         let (picker, requests) = tokio::sync::mpsc::channel(1);
         service
@@ -253,6 +254,9 @@ async fn daemon(
             tray_stdio,
             &client.config.tray.name,
             service.url.get().unwrap().clone(),
+            #[cfg(target_os = "macos")]
+            service.clone(),
+            #[cfg(windows)]
             std::sync::Arc::new(move || state.state()),
             requests,
             cancel.clone(),

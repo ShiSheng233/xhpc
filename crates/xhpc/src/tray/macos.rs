@@ -1,3 +1,6 @@
+#[path = "notifications.rs"]
+mod notifications;
+
 use std::{fs, io, os::unix::fs::PermissionsExt, process::Stdio, sync::Arc, time::Duration};
 
 use serde::Deserialize;
@@ -11,7 +14,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::service::TransferPrompt;
+use crate::service::{Service, TransferPrompt};
+use notifications::{Notifications, Settings};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -19,6 +23,7 @@ enum Action {
     Quit,
     ConfirmQuit,
     Selected { path: Option<std::path::PathBuf> },
+    Notifications { settings: Settings, revision: u64 },
 }
 
 async fn send(pipe: &mut (impl AsyncWrite + Unpin), message: serde_json::Value) -> io::Result<()> {
@@ -31,7 +36,7 @@ pub async fn run(
     tray_stdio: bool,
     name: &str,
     url: String,
-    state: Arc<dyn Fn() -> (bool, usize, usize) + Send + Sync>,
+    service: Arc<Service>,
     transfers: mpsc::Receiver<TransferPrompt>,
     cancel: CancellationToken,
 ) -> Result<(), String> {
@@ -40,7 +45,7 @@ pub async fn run(
             // In the app bundle Swift owns the UI and starts this daemon with private pipes.
             let reader = pipe::Receiver::from_owned_fd(rustix::io::dup(io::stdin())?)?;
             let writer = pipe::Sender::from_owned_fd(rustix::io::dup(io::stdout())?)?;
-            return serve(reader, writer, name, url, state, transfers, cancel).await;
+            return serve(reader, writer, name, url, service, transfers, cancel).await;
         }
         // Homebrew links to the CLI inside the signed app. Use its notarized UI
         // there and extract the embedded tray only for a standalone binary.
@@ -72,7 +77,7 @@ pub async fn run(
             .spawn()?;
         let reader = child.stdout.take().unwrap();
         let writer = child.stdin.take().unwrap();
-        let result = serve(reader, writer, name, url, state, transfers, cancel).await;
+        let result = serve(reader, writer, name, url, service, transfers, cancel).await;
         if tokio::time::timeout(Duration::from_secs(2), child.wait())
             .await
             .is_err()
@@ -90,7 +95,7 @@ async fn serve(
     mut input: impl AsyncWrite + Unpin,
     name: &str,
     url: String,
-    state: Arc<dyn Fn() -> (bool, usize, usize) + Send + Sync>,
+    service: Arc<Service>,
     mut transfers: mpsc::Receiver<TransferPrompt>,
     cancel: CancellationToken,
 ) -> io::Result<()> {
@@ -100,15 +105,20 @@ async fn serve(
     let mut refresh = interval(Duration::from_secs(1));
     let mut previous = None;
     let mut pending: Option<TransferPrompt> = None;
+    let mut notifications = Notifications::default();
+    let mut revision = 0;
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = refresh.tick() => {
-                let (login, dtn, _) = state();
+                let (login, dtn, _) = service.state();
                 if previous != Some((login,dtn)) {
                     send(&mut input, json!({"login":login,"dtn":dtn})).await?;
                     previous = Some((login,dtn));
                 }
+            }
+            body = notifications.next() => {
+                send(&mut input, json!({"notification":body,"revision":revision})).await?;
             }
             Some(prompt) = transfers.recv(), if pending.is_none() => {
                 if !prompt.reply.is_closed() {
@@ -120,11 +130,15 @@ async fn serve(
                 let line = line?.ok_or_else(|| io::Error::other("menu bar process exited"))?;
                 match serde_json::from_str(&line)? {
                     Action::Quit => {
-                        let active = state().2;
+                        let active = service.state().2;
                         if active == 0 { break; }
                         send(&mut input, json!({"confirmQuit":active})).await?;
                     }
                     Action::ConfirmQuit => break,
+                    Action::Notifications { settings, revision: next } => {
+                        notifications.configure(&service, settings);
+                        revision = next;
+                    }
                     Action::Selected { path } => {
                         if let Some(prompt) = pending.take() {
                             let _ = prompt.reply.send(path);

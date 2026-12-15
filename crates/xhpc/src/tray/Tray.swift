@@ -1,5 +1,9 @@
 import AppKit
 import SwiftUI
+#if XHPC_APP
+import Security
+import UserNotifications
+#endif
 
 private struct Message: Decodable {
     var name: String?
@@ -10,11 +14,17 @@ private struct Message: Decodable {
     var saveAs: String?
     var chinese: Bool?
     var confirmQuit: Int?
+    var notification: String?
+    var revision: Int?
 }
 
 private func reply(_ action: String, path: String? = nil) {
     var message = ["action": action]
     message["path"] = path
+    send(message)
+}
+
+private func send(_ message: some Encodable) {
     do {
         var data = try JSONEncoder().encode(message)
         data.append(10)
@@ -27,6 +37,7 @@ private func reply(_ action: String, path: String? = nil) {
 private final class Connections: ObservableObject {
     @Published var login = false
     @Published var dtn = 0
+    @Published var notifying = false
 }
 
 private struct ConnectionRow: View {
@@ -60,6 +71,7 @@ private struct Panel: View {
     let name: String
     @ObservedObject var state: Connections
     let dashboard: () -> Void
+    let notifications: () -> Void
     let quit: () -> Void
     @State private var hoveringQuit = false
 
@@ -73,6 +85,14 @@ private struct Panel: View {
                     .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 9))
                 Text(name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                 Spacer()
+                Button(action: notifications) {
+                    Image(systemName: state.notifying ? "bell.fill" : "bell")
+                        .foregroundStyle(state.notifying ? Color.accentColor : Color.secondary)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .help("Notifications…")
+                .accessibilityLabel("Notifications")
                 Button(action: quit) {
                     Image(systemName: "power").font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(hoveringQuit ? Color.red : Color.secondary)
@@ -122,6 +142,73 @@ private final class StatusPanel: NSPanel {
     }
 }
 
+#if XHPC_APP
+private struct NotificationSettings: Encodable, Equatable {
+    var ids: [String] = []
+    var group: String?
+    var transfers = false
+    var quota = false
+
+    @MainActor func edit() -> Self? {
+        let alert = NSAlert()
+        alert.messageText = "Notifications"
+        alert.informativeText = "Watch for job starts, completions, failures and impossible dependencies until you quit. Enter job IDs or a group, or leave both blank. Jobs check the cluster every minute and quota every 15 minutes."
+        let jobs = NSTextField(string: ids.joined(separator: ", "))
+        jobs.placeholderString = "Job IDs, e.g. 42, 43_1 (use task IDs for arrays)"
+        jobs.setAccessibilityLabel("Job IDs")
+        let label = NSTextField(string: group ?? "")
+        label.placeholderString = "Group name"
+        label.setAccessibilityLabel("Group name")
+        let completed = NSButton(checkboxWithTitle: "Transfer completions", target: nil, action: nil)
+        completed.state = transfers ? .on : .off
+        let low = NSButton(checkboxWithTitle: "Low quota (90% of storage or files used)", target: nil, action: nil)
+        low.state = quota ? .on : .off
+        let fields = NSStackView(views: [jobs, label, completed, low])
+        fields.orientation = .vertical
+        fields.alignment = .leading
+        fields.spacing = 10
+        jobs.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        label.widthAnchor.constraint(equalTo: jobs.widthAnchor).isActive = true
+        fields.setFrameSize(fields.fittingSize)
+        alert.accessoryView = fields
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if self != Self() { alert.addButton(withTitle: "Turn Off All") }
+        alert.window.initialFirstResponder = jobs
+        while true {
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                let ids = jobs.stringValue.split { $0 == "," || $0.isWhitespace }.map(String.init)
+                let group = label.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard (ids.isEmpty || group.isEmpty),
+                      ids.allSatisfy({ $0.range(of: "^[0-9]+(_[0-9]+)?$", options: .regularExpression) != nil }),
+                      group.rangeOfCharacter(from: .controlCharacters) == nil else {
+                    alert.informativeText = "Use numeric job IDs separated by commas or spaces (for example 42, 43_1), or a single group name without control characters."
+                    continue
+                }
+                return Self(ids: ids, group: group.isEmpty ? nil : group,
+                            transfers: completed.state == .on, quota: low.state == .on)
+            case .alertThirdButtonReturn: return Self()
+            default: return nil
+            }
+        }
+    }
+}
+
+private struct Watch: Encodable {
+    let action = "notifications"
+    let settings: NotificationSettings
+    let revision: Int
+}
+
+extension Tray: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                           willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+}
+#endif
+
 @MainActor
 private final class Tray: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -130,6 +217,66 @@ private final class Tray: NSObject {
     private let state = Connections()
     private var name = ""
     private var busy = false
+    #if XHPC_APP
+    private var settings = NotificationSettings()
+    private var revision = 0
+
+    private func apply(_ next: NotificationSettings) {
+        guard settings != next else { return }
+        settings = next
+        state.notifying = settings != NotificationSettings()
+        revision += 1
+        send(Watch(settings: settings, revision: revision))
+    }
+
+    private func deliver(_ body: String, revision: Int?) async {
+        guard revision == self.revision, state.notifying else { return }
+        let center = UNUserNotificationCenter.current()
+        let permission = await center.notificationSettings()
+        guard revision == self.revision else { return }
+        guard permission.authorizationStatus != .denied else {
+            apply(NotificationSettings())
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = name
+        content.body = body
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        try? await center.add(request)
+    }
+    #endif
+
+    private func configureNotifications() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        panel.orderOut(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Notifications unavailable"
+        alert.informativeText = "Launch the signed XHPC app to use macOS notifications."
+        #if XHPC_APP
+        var code: SecCode?
+        if Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil,
+           SecCodeCopySelf([], &code) == errSecSuccess, let code,
+           SecCodeCheckValidity(code, [], nil) == errSecSuccess {
+            guard let next = settings.edit() else { return }
+            if next == NotificationSettings() {
+                apply(next)
+                return
+            }
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            if (try? await center.requestAuthorization(options: [.alert])) == true {
+                apply(next)
+                return
+            }
+            apply(NotificationSettings())
+            alert.informativeText = "Allow notifications for this app in System Settings → Notifications, then try again."
+        }
+        #endif
+        alert.runModal()
+    }
 
     func receive(_ message: Message) {
         if let title = message.name, let url = message.url {
@@ -142,6 +289,7 @@ private final class Tray: NSObject {
             let content = NSHostingView(rootView: Panel(
                 name: title, state: state,
                 dashboard: { [weak self] in self?.open(url) },
+                notifications: { [weak self] in Task { await self?.configureNotifications() } },
                 quit: { [weak self] in self?.panel.orderOut(nil); reply("quit") }
             ))
             let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: content.fittingSize))
@@ -175,6 +323,11 @@ private final class Tray: NSObject {
         } else if let remote = message.remote {
             chooseFile(remote: remote, saveAs: message.saveAs, chinese: message.chinese == true)
         }
+        #if XHPC_APP
+        if let body = message.notification {
+            Task { await deliver(body, revision: message.revision) }
+        }
+        #endif
     }
 
     @objc private func toggle() {
@@ -208,7 +361,7 @@ private final class Tray: NSObject {
         defer { busy = false }
         let alert = NSAlert()
         alert.messageText = "Quit \(name)?"
-        alert.informativeText = "This interrupts \(count) active \(count == 1 ? "transfer" : "transfers"). You can resume later."
+        alert.informativeText = "Quitting interrupts active transfers, file saves and port forwarding (\(count) active)."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit")
         if alert.runModal() == .alertSecondButtonReturn { reply("confirm_quit") }

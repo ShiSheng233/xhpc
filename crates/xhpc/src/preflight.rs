@@ -237,7 +237,7 @@ async fn sync_checks(client: &Client) -> (Value, Value) {
     }
 }
 
-fn quantity(value: &Value) -> Option<f64> {
+pub(crate) fn quantity(value: &Value) -> Option<f64> {
     let s = value.as_str()?.trim_end_matches('*');
     let split = s
         .find(|c: char| !c.is_ascii_digit() && c != '.')
