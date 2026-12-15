@@ -110,7 +110,6 @@ impl View {
                 id: None,
             }),
         };
-        let details = matches!(&request, Request::Jobs(jobs) if jobs.details);
         let preview = matches!(
             &request,
             Request::Files(Files {
@@ -143,40 +142,14 @@ impl View {
             }
             data["max_file_bytes"] = super::WEB_FILE_LIMIT.into();
         }
-        if details && let Some(rows) = data.as_array_mut() {
-            for job in rows {
-                if let Some(expression) = job["dependency"].as_str() {
-                    job["upstream"] = serde_json::json!(dependencies(expression));
-                }
-            }
-        }
         Ok(data)
     }
-}
-
-// Link array tasks but never time offsets or condition names.
-fn dependencies(expression: &str) -> Vec<&str> {
-    expression
-        .split([',', '?', ':'])
-        .filter_map(|part| {
-            let id = part.trim().split(['+', '(']).next()?;
-            xhpc_slurm::jobs::validate_job_id(id).ok().map(|_| id)
-        })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn dependencies_preserve_array_suffixes_without_linking_time_offsets() {
-        assert_eq!(
-            dependencies("afterok:17_04(unfulfilled):20,after:45+10?singleton"),
-            ["17_04", "20", "45"]
-        );
-    }
 
     #[test]
     fn browser_queries_cannot_assign_a_batch_or_resume_a_transfer() {

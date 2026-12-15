@@ -199,6 +199,11 @@ fn serve(listener: TcpListener, address: Arc<Address>, state: Arc<Dashboard>) {
     for (path, mime, asset) in [
         ("/app.js", "text/javascript", asset!("app.js")),
         ("/editor.js", "text/javascript", asset!("editor.js")),
+        (
+            "/dependencies.js",
+            "text/javascript",
+            asset!("dependencies.js"),
+        ),
         ("/app.css", "text/css", asset!("app.css")),
         (
             "/licenses",

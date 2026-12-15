@@ -55,6 +55,15 @@ export interface Job {
   reason?: string
   dependency?: string
   group?: string
+  experiment?: {
+    submitted_at: number
+    cwd?: string
+    script?: string
+    resources: Record<string, string>
+    dependency?: string
+    revision?: string
+    output_dir?: string
+  }
   exit_code?: string
   upstream?: string[]
   downstream?: string[]

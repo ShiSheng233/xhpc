@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownToLine, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { Pagination, PaginationContent, PaginationItem } from '@/components/ui/pagination'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,95 @@ import { TableCell, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { fileLimitMessage, Grid, Section, stateInfo, Status, useText } from './common'
 import type { Job, LogChunk, Navigate, Page, Section as Nav, Stream } from './api'
+import type { DependencyGraph, DependencyProps } from './dependencies'
+
+function Dependencies(props: DependencyProps) {
+  const t = useText()
+  const [Graph, setGraph] = useState<typeof DependencyGraph>()
+  const [failed, setFailed] = useState(false)
+  const [open, setOpen] = useState(true)
+  useEffect(() => {
+    import('./dependencies').then(
+      (module) => setGraph(() => module.DependencyGraph),
+      () => setFailed(true),
+    )
+  }, [])
+  return (
+    <Section
+      title={t('作业依赖图', 'Job dependencies')}
+      action={
+        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? t('收起', 'Collapse') : t('展开', 'Expand')}
+        </Button>
+      }
+    >
+      {open &&
+        (Graph ? (
+          <Graph {...props} />
+        ) : failed ? (
+          <p role="alert">{t('无法加载依赖图。', 'Could not load the dependency graph.')}</p>
+        ) : (
+          <p role="status">{t('正在加载依赖图…', 'Loading dependency graph…')}</p>
+        ))}
+    </Section>
+  )
+}
+
+type Experiment = NonNullable<Job['experiment']>
+
+function ExperimentRecord({ value, compact = false }: { value: Experiment; compact?: boolean }) {
+  const t = useText()
+  const submitted = new Date(value.submitted_at * 1000).toLocaleString(t('zh-CN', 'en'), {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  })
+  const fields = [
+    [t('提交时间（本地）', 'Submitted (local time)'), submitted],
+    [t('提交脚本', 'Submission script'), value.script],
+    [t('工作目录', 'Working directory'), value.cwd],
+    [t('代码版本', 'Revision'), value.revision],
+    [t('输出目录', 'Output directory'), value.output_dir],
+    [t('提交时的依赖', 'Requested dependency'), value.dependency],
+  ]
+  const resources = Object.entries(value.resources)
+  return (
+    <dl className={compact ? 'mt-2 space-y-2' : 'grid gap-3 rounded-lg border p-4 sm:grid-cols-2'}>
+      {fields.map(([name, content]) =>
+        content ? (
+          <div key={name}>
+            <dt className="text-muted-foreground">{name}</dt>
+            <dd className="wrap-anywhere whitespace-pre-wrap">{content}</dd>
+          </div>
+        ) : null,
+      )}
+      {resources.length > 0 && (
+        <div className="col-span-full">
+          <dt className="text-muted-foreground">{t('申请资源', 'Requested resources')}</dt>
+          <dd className="mt-1 flex flex-wrap gap-1">
+            {resources.map(([name, amount]) => (
+              <code key={name} className="rounded bg-muted px-1.5 py-0.5 text-xs wrap-anywhere whitespace-pre-wrap">
+                --{name}={amount}
+              </code>
+            ))}
+          </dd>
+        </div>
+      )}
+    </dl>
+  )
+}
+
+function ExperimentSummary({ value }: { value: Experiment }) {
+  const t = useText()
+  const [open, setOpen] = useState(false)
+  return (
+    <details className="min-w-28 text-xs" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer py-1 text-muted-foreground hover:text-foreground">
+        {t('实验记录', 'Experiment record')}
+      </summary>
+      {open && <ExperimentRecord value={value} compact />}
+    </details>
+  )
+}
 
 export function Jobs({
   page,
@@ -52,6 +141,15 @@ export function Jobs({
             zh,
             en,
             row.dependency,
+            row.experiment?.script,
+            row.experiment?.cwd,
+            row.experiment?.revision,
+            row.experiment?.output_dir,
+            row.experiment?.dependency,
+            row.experiment &&
+              Object.entries(row.experiment.resources)
+                .map(([k, v]) => `--${k}=${v}`)
+                .join(' '),
             row.reason,
             row.exit_code,
             row.duration,
@@ -65,7 +163,10 @@ export function Jobs({
   const pages = view === 'history' ? Math.max(1, Math.ceil((matches?.length ?? 0) / pageSize)) : 1
   const current = Math.min(requestedPage, pages)
   const start = (current - 1) * pageSize
-  const rows = pages > 1 ? matches?.slice(start, start + pageSize) : matches
+  const rows = useMemo(
+    () => (pages > 1 ? matches?.slice(start, start + pageSize) : matches),
+    [matches, pages, start, pageSize],
+  )
   useLayoutEffect(() => {
     if (!matches) return
     page.historyPage = current
@@ -148,6 +249,9 @@ export function Jobs({
           <X />
         </Button>
       )}
+      {rows?.some((row) => row.upstream?.length || row.downstream?.length) && (
+        <Dependencies source={rows} jobs={jobs} go={go} />
+      )}
       {jobs && rows && (
         <Grid
           headers={[
@@ -155,7 +259,7 @@ export function Jobs({
             t('状态', 'Status'),
             t('分区 / 用时', 'Partition / Time'),
             t('原因 / 依赖', 'Reason / Dependency'),
-            t('批次', 'Group'),
+            t('批次 / 实验', 'Group / Experiment'),
             t('退出码', 'Exit code'),
             t('日志', 'Logs'),
           ]}
@@ -192,14 +296,19 @@ export function Jobs({
                 {row.reason || '—'}
                 <div className="text-xs text-muted-foreground">{row.dependency}</div>
               </TableCell>
-              <TableCell>
+              <TableCell className="max-w-64 wrap-anywhere whitespace-normal">
                 {row.group ? (
-                  <Button variant="link" className="p-0" onClick={() => go({ view, group: row.group })}>
+                  <Button
+                    variant="link"
+                    className="h-auto max-w-full p-0 text-left whitespace-normal"
+                    onClick={() => go({ view, group: row.group })}
+                  >
                     {row.group}
                   </Button>
-                ) : (
+                ) : !row.experiment ? (
                   '—'
-                )}
+                ) : null}
+                {row.experiment && <ExperimentSummary value={row.experiment} />}
               </TableCell>
               <TableCell>{row.exit_code || '—'}</TableCell>
               <TableCell>
@@ -324,22 +433,15 @@ export function JobDetails({ job, go, section }: { job?: Job; go: Navigate; sect
           ))}
         </div>
       </div>
+      {job.upstream?.length || job.downstream?.length ? <Dependencies source={job} go={go} /> : null}
+      {job.experiment && (
+        <Section title={t('实验记录', 'Experiment record')}>
+          <ExperimentRecord value={job.experiment} />
+        </Section>
+      )}
       {links.map(([title, ids]) =>
         ids?.length ? (
-          <Section key={title} title={title}>
-            <div className="flex flex-wrap gap-2">
-              {ids.map((id, i) => (
-                <Button
-                  key={`${id}-${i}`}
-                  variant="outline"
-                  size="sm"
-                  onClick={() => go({ view: 'job', id })}
-                >
-                  {id}
-                </Button>
-              ))}
-            </div>
-          </Section>
+          <RelatedJobs key={title} title={title} ids={ids} go={go} />
         ) : null,
       )}
       {(details?.error || details?.warning) && (
@@ -372,6 +474,51 @@ export function JobDetails({ job, go, section }: { job?: Job; go: Navigate; sect
         </dl>
       </Section>
     </>
+  )
+}
+
+function RelatedJobs({ title, ids, go }: { title: string; ids: string[]; go: Navigate }) {
+  const t = useText()
+  const [page, setPage] = useState(0)
+  const size = 20
+  const current = Math.min(page, Math.ceil(ids.length / size) - 1)
+  const start = current * size
+  const end = Math.min(start + size, ids.length)
+  return (
+    <Section
+      title={title}
+      action={ids.length > size && (
+        <div className="flex items-center gap-2 text-xs">
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label={t(`${title}上一页`, `Previous page of ${title}`)}
+            disabled={!current}
+            onClick={() => setPage(current - 1)}
+          >
+            <ChevronLeft />
+          </Button>
+          <span aria-live="polite">{start + 1}–{end} / {ids.length}</span>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label={t(`${title}下一页`, `Next page of ${title}`)}
+            disabled={end === ids.length}
+            onClick={() => setPage(current + 1)}
+          >
+            <ChevronRight />
+          </Button>
+        </div>
+      )}
+    >
+      <div className="flex flex-wrap gap-2">
+        {(ids.length > size ? ids.slice(start, end) : ids).map((id, i) => (
+          <Button key={`${id}-${i}`} variant="outline" size="sm" onClick={() => go({ view: 'job', id })}>
+            {id}
+          </Button>
+        ))}
+      </div>
+    </Section>
   )
 }
 
