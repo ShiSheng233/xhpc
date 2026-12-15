@@ -121,6 +121,11 @@ pub enum Command {
     Pull(CopyArgs),
     /// Synchronize LOCAL to REMOTE, respecting .gitignore and preserving unrelated files.
     Sync(CopyArgs),
+    /// Download experiment outputs using the project's [results] settings.
+    Results {
+        #[command(subcommand)]
+        action: Results,
+    },
     /// Show transfer history and progress without logging in.
     Transfers,
     /// Manage one daemon-owned transfer.
@@ -137,6 +142,12 @@ pub enum Command {
     Sacct(NativeArgs),
     /// Pass arguments to scontrol. Read-only access allows show, ping and version.
     Scontrol(NativeArgs),
+    /// Check a remote batch script, resources and project sync without submitting.
+    Preflight {
+        script: String,
+        #[arg(long)]
+        cwd: Option<String>,
+    },
     /// Submit a remote script or pipe a script on stdin. Returns the job ID.
     Sbatch {
         /// Change to this remote directory before submission.
@@ -145,11 +156,32 @@ pub enum Command {
         /// Save a local group label with the acknowledged job ID.
         #[arg(long)]
         group: Option<String>,
+        /// Record a local code revision. Does not change the remote checkout.
+        #[arg(long, requires = "group")]
+        revision: Option<String>,
+        /// Record the script's output directory for results pull. Does not set Slurm stdout.
+        #[arg(long, requires = "group")]
+        output_dir: Option<String>,
         #[command(flatten)]
         native: NativeArgs,
     },
     /// Cancel jobs using native scancel arguments.
     Scancel(NativeArgs),
+}
+
+#[derive(Subcommand)]
+pub enum Results {
+    /// Pull a group's recorded output directories below the configured results root.
+    Pull {
+        #[arg(long)]
+        group: String,
+        #[arg(long)]
+        wait: bool,
+        #[arg(long)]
+        verify: bool,
+        #[arg(long)]
+        rsync: bool,
+    },
 }
 
 #[derive(Subcommand)]

@@ -346,6 +346,21 @@ impl Transfers {
         Ok(())
     }
 
+    pub async fn probe(&self) -> Result<()> {
+        self.allowed()?;
+        let _permit = self.0.slots.acquire().await.map_err(message)?;
+        let conn = Connection::connect(&self.0.config, &self.0.config.transfer).await?;
+        let result = async {
+            let session = open_sftp(&conn).await?;
+            let home = session.canonicalize(".").await.map_err(message);
+            let _ = session.close().await;
+            home.map(|_| ())
+        }
+        .await;
+        conn.close().await;
+        result
+    }
+
     pub async fn start(&self, input: Transfer) -> Result<Value> {
         self.allowed()?;
         self.enqueue(input, None).await

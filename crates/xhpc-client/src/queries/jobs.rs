@@ -1,10 +1,35 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+};
 
 use serde_json::{Value, json};
 use xhpc_slurm::jobs::{Job, merge_jobs, queue_jobs, validate_job_id};
 
 use super::{Queries, groups};
 use crate::{Plan, api::Jobs};
+
+// Slurm annotates live IDs with time offsets and the dependency state. Only
+// aftercorr implicitly refers to the corresponding upstream array index.
+fn upstream<'a>(id: &'a str, dependency: &'a str) -> impl Iterator<Item = Cow<'a, str>> {
+    let task = id.split_once('_').map(|(_, task)| task);
+    dependency.split([',', '?']).flat_map(move |clause| {
+        let clause = clause.trim();
+        let (kind, sources) = clause.split_once(':').unwrap_or(("", clause));
+        sources.split(':').filter_map(move |field| {
+            let source = field.trim().split(['+', '(']).next()?;
+            validate_job_id(source).ok()?;
+            if kind == "aftercorr"
+                && !source.contains('_')
+                && let Some(index) = task
+            {
+                Some(Cow::Owned(format!("{source}_{index}")))
+            } else {
+                Some(Cow::Borrowed(source))
+            }
+        })
+    })
+}
 
 // Keep dependencies on a whole array separate from dependencies on an
 // individual task. A failed sibling should not implicate an unrelated task.
@@ -21,31 +46,19 @@ impl Downstream {
             let Some(dependency) = job.dependency.as_deref() else {
                 continue;
             };
-            for clause in dependency.split([',', '?']) {
-                let mut fields = clause.trim().split(':');
-                let kind = fields.next().unwrap_or_default();
-                for field in fields {
-                    let source = field.trim().split(['+', '(']).next().unwrap_or_default();
-                    if validate_job_id(source).is_err() {
-                        continue;
-                    }
-                    let key = if kind == "aftercorr"
-                        && !source.contains('_')
-                        && let Some((_, index)) = job.id.split_once('_')
-                    {
-                        format!("{source}_{index}")
-                    } else {
-                        source.to_owned()
-                    };
-                    if let Some((parent, _)) = key.split_once('_') {
-                        result
-                            .children
-                            .entry(parent.into())
-                            .or_default()
-                            .insert(job.id.clone());
-                    }
-                    result.direct.entry(key).or_default().insert(job.id.clone());
+            for key in upstream(&job.id, dependency) {
+                if let Some((parent, _)) = key.split_once('_') {
+                    result
+                        .children
+                        .entry(parent.into())
+                        .or_default()
+                        .insert(job.id.clone());
                 }
+                result
+                    .direct
+                    .entry(key.into_owned())
+                    .or_default()
+                    .insert(job.id.clone());
             }
         }
         result
@@ -68,6 +81,29 @@ impl Downstream {
         related.dedup();
         related
     }
+}
+
+fn job_row(job: &Job, labels: &groups::Labels) -> Result<Value, String> {
+    let mut row = serde_json::to_value(job).map_err(|e| e.to_string())?;
+    let experiment = groups::experiment(labels, &job.id);
+    if let Some(data) = experiment {
+        row["experiment"] = json!(data);
+    }
+    // A requested dependency may already have cleared. Never put it into the
+    // scheduler's live dependency field or count it as a blocked downstream job.
+    let dependency = job.dependency.as_deref().or_else(|| {
+        if job.is_finished() {
+            experiment?.dependency.as_deref()
+        } else {
+            None
+        }
+    });
+    if let Some(expression) = dependency {
+        row["upstream"] = upstream(&job.id, expression)
+            .map(|id| Value::String(id.into_owned()))
+            .collect();
+    }
+    Ok(row)
 }
 
 fn failed(job: &Job) -> bool {
@@ -95,7 +131,7 @@ fn accounting_plan(
     if let Some(group) = &input.group {
         let ids: Vec<_> = labels
             .iter()
-            .filter(|(_, label)| *label == group)
+            .filter(|(_, membership)| membership.group() == group)
             .map(|(id, _)| id.clone())
             .collect();
         if ids.is_empty() {
@@ -120,7 +156,9 @@ impl Queries {
         }
         let labels = self.groups.load().await?;
         if let Some(group) = &input.group
-            && !labels.values().any(|value| value == group)
+            && !labels
+                .values()
+                .any(|membership| membership.group() == group)
         {
             return Ok(Value::Array(Vec::new()));
         }
@@ -196,7 +234,7 @@ impl Queries {
                 }
                 details = Some(data);
             }
-            let mut row = serde_json::to_value(&job).map_err(|e| e.to_string())?;
+            let mut row = job_row(&job, &labels)?;
             if let Some(details) = details {
                 row["details"] = details;
             }
@@ -223,6 +261,47 @@ mod tests {
         assert_eq!(downstream.visible("8"), ["91", "92_2", "93"]);
         assert_eq!(downstream.visible("14"), ["91", "93"]);
         assert!(downstream.visible("1").is_empty());
+    }
+
+    #[test]
+    fn distinguishes_requested_dependencies_from_active_and_completed_edges() {
+        let labels: groups::Labels = serde_json::from_value(json!({
+            "92": {"group":"train", "experiment":{
+                "submitted_at":1, "resources":{}, "dependency":"aftercorr:8:9?afterok:12_5"
+            }},
+            "92_02":"other"
+        }))
+        .unwrap();
+        let mut job = Job {
+            id: "92_02".into(),
+            state: "RUNNING".into(),
+            ..Job::default()
+        };
+        let row = job_row(&job, &labels).unwrap();
+        assert_eq!(
+            row["experiment"]["dependency"],
+            "aftercorr:8:9?afterok:12_5"
+        );
+        assert!(row.get("upstream").is_none());
+        job.state = "COMPLETED".into();
+        let row = job_row(&job, &labels).unwrap();
+        assert_eq!(row["upstream"], json!(["8_02", "9_02", "12_5"]));
+        assert!(row["dependency"].is_null());
+        job.dependency = Some("afterok:17_04(unfulfilled):20,after:45+10?singleton".into());
+        assert_eq!(
+            job_row(&job, &labels).unwrap()["upstream"],
+            json!(["17_04", "20", "45"])
+        );
+        job.state = "PENDING".into();
+        job.dependency = Some("aftercorr:11:12_3".into());
+        assert_eq!(
+            job_row(&job, &labels).unwrap()["upstream"],
+            json!(["11_02", "12_3"])
+        );
+        job.id = "101".into();
+        let row = job_row(&job, &labels).unwrap();
+        assert_eq!(row["upstream"], json!(["11", "12_3"]));
+        assert!(row.get("experiment").is_none());
     }
 
     #[test]

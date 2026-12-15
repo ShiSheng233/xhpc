@@ -169,6 +169,10 @@ pub struct Sbatch {
     pub script: Option<String>,
     pub stdin: Option<String>,
     pub group: Option<String>,
+    /// Optional code revision to record locally with a grouped submission.
+    pub revision: Option<String>,
+    /// Existing workflow's expected output directory, absolute or under ~/.
+    pub output_dir: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -191,11 +195,15 @@ pub enum Request {
     ShellRead(ShellRead),
     ShellWrite(ShellWrite),
     ShellClose(ById),
+    ProbeDtn,
     Transfer(Transfer),
     Transfers(Transfers),
     Files(Files),
     Edit(Edit),
     Jobs(Jobs),
+    ExperimentOutputs {
+        group: String,
+    },
     Logs(Logs),
     Resources(ResourceQuery),
     Sbatch(Sbatch),

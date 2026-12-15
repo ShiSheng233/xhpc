@@ -5,6 +5,8 @@ mod dashboard;
 mod editor;
 mod ipc;
 mod mcp;
+mod preflight;
+mod results;
 mod service;
 #[cfg(native_tray)]
 #[cfg_attr(target_os = "macos", path = "tray/macos.rs")]
@@ -151,7 +153,7 @@ async fn logs(client: &Client, mut args: Logs, follow: bool, json: bool) -> Resu
         }
     }
 }
-async fn wait_transfer(client: &Client, id: &str) -> Result<i32, String> {
+async fn transfer_result(client: &Client, id: &str) -> Result<Value, String> {
     loop {
         let data = client
             .call(Request::Transfers(Transfers {
@@ -160,15 +162,18 @@ async fn wait_transfer(client: &Client, id: &str) -> Result<i32, String> {
             }))
             .await?;
         match data["status"].as_str() {
-            Some("completed") => return print_data(&data),
-            Some("cancelled" | "failed" | "interrupted") => {
-                println!("{data}");
-                return Ok(1);
-            }
-            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            Some("queued" | "running") => tokio::time::sleep(Duration::from_millis(500)).await,
+            _ => return Ok(data),
         }
     }
 }
+
+async fn wait_transfer(client: &Client, id: &str) -> Result<i32, String> {
+    let data = transfer_result(client, id).await?;
+    println!("{data}");
+    Ok(i32::from(data["status"] != "completed"))
+}
+
 async fn transfer(
     client: &Client,
     args: CopyArgs,
@@ -292,6 +297,7 @@ async fn execute(cli: Cli) -> Result<i32, String> {
                 | Command::Push(_)
                 | Command::Pull(_)
                 | Command::Sync(_)
+                | Command::Results { .. }
         )
     {
         return Err("this operation does not have a dry-run mode".into());
@@ -498,6 +504,40 @@ async fn execute(cli: Cli) -> Result<i32, String> {
         Command::Push(args) => return transfer(&client, args, Direction::Push, dry).await,
         Command::Pull(args) => return transfer(&client, args, Direction::Pull, dry).await,
         Command::Sync(args) => return transfer(&client, args, Direction::Sync, dry).await,
+        Command::Results {
+            action:
+                cli::Results::Pull {
+                    group,
+                    wait,
+                    verify,
+                    rsync,
+                },
+        } => {
+            let jobs = results::pull(
+                &client,
+                results::Pull {
+                    group,
+                    dry_run: dry,
+                    verify,
+                    rsync,
+                },
+            )
+            .await?;
+            let mut exit = 0;
+            for job in jobs {
+                if let Some(id) = job["id"].as_str() {
+                    if wait || dry {
+                        exit |= wait_transfer(&client, id).await?;
+                    } else {
+                        println!("{id}");
+                    }
+                } else {
+                    eprintln!("{job}");
+                    exit = 1;
+                }
+            }
+            return Ok(exit);
+        }
         Command::Transfers => Request::Transfers(Transfers {
             action: TransferAction::List,
             id: None,
@@ -514,7 +554,18 @@ async fn execute(cli: Cli) -> Result<i32, String> {
                 id: Some(id),
             })
         }
-        Command::Sbatch { cwd, group, native } => {
+        Command::Preflight { script, cwd } => {
+            let report = preflight::check(&client, script, cwd).await?;
+            println!("{report}");
+            return Ok(i32::from(report["ok"] != true));
+        }
+        Command::Sbatch {
+            cwd,
+            group,
+            revision,
+            output_dir,
+            native,
+        } => {
             if dry {
                 return preview(Plan::native(
                     Native::Sbatch,
@@ -533,6 +584,8 @@ async fn execute(cli: Cli) -> Result<i32, String> {
                 .call(Request::Sbatch(Sbatch {
                     args: native.args,
                     group,
+                    revision,
+                    output_dir,
                     cwd,
                     script: None,
                     stdin,

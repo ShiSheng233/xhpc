@@ -201,11 +201,17 @@ impl Service {
             Request::ShellRead(input) => self.sessions.read(input).await,
             Request::ShellWrite(input) => self.sessions.write(input).await,
             Request::ShellClose(input) => self.sessions.close(input).await,
+            Request::ProbeDtn => self.transfers.probe().await.map(|_| Value::Null),
             Request::Transfer(input) => self.transfers.start(input).await,
             Request::Transfers(input) => self.transfers.manage(input).await,
             Request::Files(input) => self.queries.files(input, max_file_bytes).await,
             Request::Edit(input) => self.transfers.edit(input).await,
             Request::Jobs(input) => self.queries.jobs(input, max_file_bytes).await,
+            Request::ExperimentOutputs { group } => self
+                .queries
+                .experiment_outputs(&group)
+                .await
+                .map(|paths| json!(paths)),
             Request::Logs(input) => self.queries.logs(input, max_file_bytes).await,
             Request::Resources(input) => self.queries.resources(input).await,
             Request::Sbatch(input) => self.queries.sbatch(input).await,
@@ -227,7 +233,8 @@ pub fn authorize(config: &Config, request: &Request) -> Result<(), String> {
         Request::Edit(_) if !p.query => (false, "query"),
         Request::Edit(_) if !p.transfer => (false, "transfer"),
         Request::Edit(_) => (p.edit, "edit"),
-        Request::Transfer(_)
+        Request::ProbeDtn
+        | Request::Transfer(_)
         | Request::Transfers(Transfers {
             action: TransferAction::Cancel | TransferAction::Resume,
             ..
@@ -237,9 +244,11 @@ pub fn authorize(config: &Config, request: &Request) -> Result<(), String> {
         Request::Native { tool, args } => {
             return Plan::native(*tool, args.clone(), None)?.authorize(p);
         }
-        Request::Jobs(_) | Request::Files(_) | Request::Resources(_) | Request::Logs(_) => {
-            (p.query, "query")
-        }
+        Request::Jobs(_)
+        | Request::ExperimentOutputs { .. }
+        | Request::Files(_)
+        | Request::Resources(_)
+        | Request::Logs(_) => (p.query, "query"),
         Request::Connect => (p.shell || p.query || p.submit || p.control, "login"),
         _ => return Ok(()),
     };

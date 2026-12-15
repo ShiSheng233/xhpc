@@ -1,5 +1,6 @@
 //! Operations shared by the CLI, dashboard and MCP. Remote arguments are passed
 //! through plans, including every path and option originating in a request.
+mod experiment;
 mod files;
 mod groups;
 mod jobs;
@@ -10,6 +11,7 @@ pub use resources::resource_plans;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
+use self::experiment::Experiment;
 use crate::{Login, Native, Output, Plan, api, submission_id};
 use serde_json::{Value, json};
 use xhpc_slurm::jobs::validate_job_id;
@@ -42,9 +44,7 @@ impl Queries {
     }
 
     pub async fn sbatch(&self, mut input: api::Sbatch) -> Result<Value, String> {
-        if let Some(group) = input.group.as_deref() {
-            groups::validate(group)?;
-        }
+        let experiment = Experiment::prepare(&mut input)?;
         let plan = submission_plan(&mut input)?;
         let output = self
             .login
@@ -55,23 +55,11 @@ impl Queries {
                 MAX_OUTPUT,
             )
             .await?;
-        let id = submission_id(&output).map_err(|e| with_stderr(e, &output))?;
-        let mut warning = output.stderr.trim_end().to_owned();
-        if output.stderr_truncated {
-            warning.push_str("\n[sbatch stderr truncated]");
-        }
-        // Slurm has already accepted the job. Report its ID even if saving the
-        // optional local label fails, so the caller has no reason to resubmit.
-        let mut group = input.group;
-        if let Some(label) = group.as_ref()
-            && let Err(e) = self.groups.assign(vec![id.clone()], label.clone()).await
-        {
-            warning.push_str(&format!(
-                "\nJob accepted, but the local group was not saved: {e}"
-            ));
-            group = None;
-        }
-        Ok(json!({ "id": id, "warning": warning.trim(), "group": group, "stdout": output.stdout }))
+        finish_submission(&self.groups, output, experiment).await
+    }
+
+    pub async fn experiment_outputs(&self, group: &str) -> Result<Vec<String>, String> {
+        self.groups.outputs(group).await
     }
 
     pub async fn scancel(&self, input: api::Scancel) -> Result<Value, String> {
@@ -90,6 +78,29 @@ impl Queries {
             "exit_code": output.exit_code }),
         )
     }
+}
+
+async fn finish_submission(
+    groups: &groups::Groups,
+    output: Output,
+    experiment: Option<(String, Experiment)>,
+) -> Result<Value, String> {
+    let id = submission_id(&output).map_err(|e| with_stderr(e, &output))?;
+    let mut warning = output.stderr.trim_end().to_owned();
+    if output.stderr_truncated {
+        warning.push_str("\n[sbatch stderr truncated]");
+    }
+    // Slurm has accepted the job. A local write failure must never invite a retry.
+    let mut group = None;
+    if let Some((label, data)) = experiment {
+        match groups.record(id.clone(), label.clone(), data).await {
+            Ok(()) => group = Some(label),
+            Err(e) => warning.push_str(&format!(
+                "\nJob accepted, but the local group and experiment were not saved: {e}"
+            )),
+        }
+    }
+    Ok(json!({ "id": id, "warning": warning.trim(), "group": group, "stdout": output.stdout }))
 }
 
 fn submission_plan(input: &mut api::Sbatch) -> Result<Plan, String> {
@@ -175,5 +186,49 @@ mod tests {
         request.script = Some("task.sh".into());
         assert!(submission_plan(&mut request).is_err());
         assert!(submission_plan(&mut api::Sbatch::default()).is_err());
+    }
+
+    #[tokio::test]
+    async fn local_metadata_never_changes_sbatch_or_loses_a_confirmed_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let groups = groups::Groups::new(dir.path());
+        let mut input = api::Sbatch {
+            group: Some("run".into()),
+            revision: Some("rev $(false)".into()),
+            output_dir: Some("~/runs/$(false)".into()),
+            args: vec!["--array=4-7".into(), "run.sh".into()],
+            ..Default::default()
+        };
+        let experiment = Experiment::prepare(&mut input).unwrap();
+        assert_eq!(
+            submission_plan(&mut input).unwrap().preview(),
+            "exec sbatch --parsable --array=4-7 run.sh"
+        );
+        let reply = |timed_out| Output {
+            stdout: "101;demo\n".into(),
+            stderr: "scheduler notice".into(),
+            exit_code: 0,
+            elapsed_ms: 5,
+            stdout_truncated: false,
+            stderr_truncated: false,
+            timed_out,
+        };
+        assert!(
+            finish_submission(&groups, reply(true), experiment)
+                .await
+                .is_err()
+        );
+        assert!(groups.load().await.unwrap().is_empty());
+        std::fs::write(dir.path().join("groups.json"), "invalid").unwrap();
+        input.group = Some("run".into());
+        let experiment = Experiment::prepare(&mut input).unwrap();
+        let receipt = finish_submission(&groups, reply(false), experiment)
+            .await
+            .unwrap();
+        assert_eq!(receipt["id"], "101");
+        assert!(receipt["group"].is_null());
+        let warning = receipt["warning"].as_str().unwrap();
+        assert!(warning.contains("scheduler notice"));
+        assert!(warning.contains("Job accepted"));
     }
 }

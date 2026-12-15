@@ -8,6 +8,13 @@ use rmcp::{
 use serde_json::json;
 use xhpc_client::api::*;
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Preflight {
+    script: String,
+    cwd: Option<String>,
+}
+
 #[derive(Clone)]
 struct Agent {
     client: Client,
@@ -20,6 +27,10 @@ impl Agent {
             Request::Status => self.client.daemon_status().await,
             other => self.client.call(other).await,
         };
+        Self::response(reply)
+    }
+
+    fn response(reply: Result<serde_json::Value, String>) -> CallToolResult {
         match reply {
             Ok(data) if data.is_array() => CallToolResult::structured(json!({"items":data})),
             Ok(data) => CallToolResult::structured(data),
@@ -87,6 +98,25 @@ impl Agent {
     )]
     async fn xhpc_resources(&self, Parameters(input): Parameters<ResourceQuery>) -> CallToolResult {
         self.invoke(Request::Resources(input)).await
+    }
+    #[tool(
+        description = "Check a remote batch script, Slurm resources and project sync without submitting. Inspect individual checks for warnings and incomplete data."
+    )]
+    async fn xhpc_preflight(&self, Parameters(input): Parameters<Preflight>) -> CallToolResult {
+        Self::response(crate::preflight::check(&self.client, input.script, input.cwd).await)
+    }
+    #[tool(
+        description = "Start DTN downloads of grouped output directories below the project's [results] root. Inspect each returned transfer ID or error."
+    )]
+    async fn xhpc_results_pull(
+        &self,
+        Parameters(input): Parameters<crate::results::Pull>,
+    ) -> CallToolResult {
+        Self::response(
+            crate::results::pull(&self.client, input)
+                .await
+                .map(serde_json::Value::Array),
+        )
     }
     #[tool(
         description = "Submit a remote Slurm script with native arguments or send a script on stdin. Never retry submission_unknown automatically."
