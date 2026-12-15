@@ -1,10 +1,25 @@
+HASH := \#
+VERSION := $(lastword $(subst @, ,$(subst $(HASH), ,$(shell cargo pkgid --locked -p xhpc))))
+RSYNC := target/rsync
+
+ifeq ($(shell uname -s),Linux)
+LINUX := target/linux
+.PHONY: linux
+linux: $(RSYNC)/rsync
+	cargo build --release --locked -p xhpc --no-default-features --target-dir target
+	mkdir -p $(LINUX)/bin $(LINUX)/libexec/xhpc $(LINUX)/share/xhpc
+	install -m 755 target/release/xhpc $(RSYNC)/rsync $(LINUX)/libexec/xhpc/
+	ln -sfn ../libexec/xhpc/xhpc $(LINUX)/bin/xhpc
+	cp -RT $(RSYNC)/source $(LINUX)/share/xhpc/rsync
+	install -m 644 packaging/linux/xhpc.service $(LINUX)/share/xhpc/
+	tar -czf target/release/xhpc-$(VERSION)-linux-$(shell uname -m).tar.gz -C $(LINUX) bin/xhpc libexec/xhpc share/xhpc
+else
 APP := target/release/XJTLU HPC.app
 BUILD := target/macos
 MACOS := packaging/macos
 ifneq ($(shell uname -sm),Darwin arm64)
 $(error Building the macOS app requires Apple Silicon and a native arm64 shell)
 endif
-VERSION := $(lastword $(subst @, ,$(subst \#, ,$(shell cargo pkgid --locked -p xhpc))))
 BUNDLE_ID = $(shell plutil -extract CFBundleIdentifier raw $(MACOS)/Info.plist)
 ARCHIVE = target/release/xhpc-$(VERSION).zip
 
@@ -20,15 +35,18 @@ NOTARY := xcrun notarytool
 
 .PHONY: app bundle build dist release release-sign release-notarize release-staple release-cask
 app: bundle
+	codesign --force --sign - --identifier "$(BUNDLE_ID).rsync" "$(APP)/Contents/Helpers/rsync"
 	codesign --force --sign - --identifier "$(BUNDLE_ID).daemon" "$(APP)/Contents/Helpers/xhpc"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --deep --strict "$(APP)"
 	@echo "$(APP)"
 
-bundle: build $(BUILD)/XHPC $(BUILD)/AppIcon.icns
+bundle: build $(BUILD)/XHPC $(BUILD)/AppIcon.icns $(RSYNC)/rsync
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Helpers" "$(APP)/Contents/Resources"
 	install -m 755 $(BUILD)/XHPC "$(APP)/Contents/MacOS/XHPC"
 	install -m 755 target/release/xhpc "$(APP)/Contents/Helpers/xhpc"
+	install -m 755 $(RSYNC)/rsync "$(APP)/Contents/Helpers/rsync"
+	ditto $(RSYNC)/source "$(APP)/Contents/Resources/rsync"
 	install -m 644 $(BUILD)/AppIcon.icns "$(APP)/Contents/Resources/AppIcon.icns"
 	install -m 644 $(MACOS)/Info.plist "$(APP)/Contents/Info.plist"
 	plutil -insert CFBundleShortVersionString -string "$(VERSION)" "$(APP)/Contents/Info.plist"
@@ -54,6 +72,7 @@ release-sign:
 	$(MAKE) bundle APP="$(SIGNED_APP)"
 	@set -e; identity="$(SIGN_IDENTITY)"; \
 		test -n "$$identity" || { echo 'No Developer ID Application identity found for $(TEAM_ID)' >&2; exit 1; }; \
+		codesign --force --options runtime --timestamp --sign "$$identity" --identifier "$(BUNDLE_ID).rsync" "$(SIGNED_APP)/Contents/Helpers/rsync"; \
 		codesign --force --options runtime --timestamp --sign "$$identity" --identifier "$(BUNDLE_ID).daemon" "$(SIGNED_APP)/Contents/Helpers/xhpc"; \
 		codesign --force --options runtime --timestamp --sign "$$identity" "$(SIGNED_APP)"
 	codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "$(TEAM_ID)" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$(SIGNED_APP)"
@@ -101,3 +120,8 @@ $(BUILD)/AppIcon.icns: $(MACOS)/Icon.swift | $(BUILD)
 
 $(BUILD):
 	mkdir -p $@
+endif
+
+$(RSYNC)/rsync: packaging/build-rsync.sh
+	mkdir -p $(RSYNC)
+	cd $(RSYNC) && sh ../../$<

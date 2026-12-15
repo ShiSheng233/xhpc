@@ -185,10 +185,27 @@ fn open_ssh(
     Ok(command)
 }
 
+fn rsync_program() -> Result<std::path::PathBuf, String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let exe = env::current_exe()
+            .and_then(|path| path.canonicalize())
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        let bundled = exe.ends_with("Contents/Helpers/xhpc");
+        #[cfg(target_os = "linux")]
+        let bundled = exe.ends_with("libexec/xhpc/xhpc");
+        if bundled {
+            return Ok(exe.with_file_name("rsync"));
+        }
+    }
+    Ok("rsync".into())
+}
+
 pub(crate) fn rsync_command(config: &Config) -> Result<Command, String> {
     let mut ssh = open_ssh(config, &config.transfer, &username(config)?)?;
     crate::proxy::configure(&mut ssh, config, &config.transfer)?;
-    let mut command = Command::new("rsync");
+    let mut command = Command::new(rsync_program()?);
     for (key, value) in ssh.get_envs() {
         if let Some(value) = value {
             command.env(key, value);
