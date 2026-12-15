@@ -103,6 +103,7 @@ pub struct Permissions {
     pub submit: bool,
     pub control: bool,
     pub shell: bool,
+    pub tunnel: bool,
 }
 
 impl Default for Permissions {
@@ -114,6 +115,7 @@ impl Default for Permissions {
             submit: false,
             control: false,
             shell: false,
+            tunnel: false,
         }
     }
 }

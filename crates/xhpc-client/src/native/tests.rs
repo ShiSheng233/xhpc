@@ -97,12 +97,35 @@ impl server::Handler for Peer {
         Ok(())
     }
 
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<server::Msg>,
+        host: &str,
+        port: u32,
+        origin: &str,
+        _: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if (host, port, origin) == ("compute7", 6006, "127.0.0.1") {
+            reply.accept().await;
+        }
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         id: ChannelId,
         command: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if command.starts_with(b"exec squeue --me ") {
+            session.channel_success(id)?;
+            session.data(id, b"123_2|RUNNING|compute7|2026-12-14T20:00:24\n".to_vec())?;
+            session.exit_status_request(id, 0)?;
+            session.eof(id)?;
+            return session.close(id);
+        }
         self.received = 0;
         self.report_status = command == b"count";
         session.channel_success(id)
@@ -132,38 +155,96 @@ impl server::Handler for Peer {
     }
 }
 
+async fn connection_to_peer() -> Connection {
+    let key = test_key(4);
+    let public = key.public_key().to_openssh().unwrap();
+    let keys = spawn_blocking(move || {
+        lookup(&format!("local.invalid {public}"), "local.invalid", 22).unwrap()
+    })
+    .await
+    .unwrap();
+    let (client_io, server_io) = tokio::io::duplex(65536);
+    let server = server::Config {
+        keys: vec![key],
+        window_size: 65536,
+        ..Default::default()
+    };
+    let peer = tokio::spawn(server::run_stream(
+        Arc::new(server),
+        server_io,
+        Peer::default(),
+    ));
+    let options = client::Config {
+        preferred: keys.preferred(),
+        channel_buffer_size: 2,
+        ..Default::default()
+    };
+    let mut session = client::connect_stream(Arc::new(options), client_io, keys)
+        .await
+        .unwrap();
+    let _server = peer.await.unwrap().unwrap();
+    assert!(session.authenticate_none("tester").await.unwrap().success());
+    Connection { session }
+}
+
+#[tokio::test]
+async fn tunnel_checks_server_acceptance_relays_bytes_and_releases_port_on_close() {
+    use crate::{api::Tunnel, tunnel::Tunnels};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    timeout(Duration::from_secs(5), async {
+        let manager = Tunnels::default();
+        let mut config = Config::default();
+        config.permissions.tunnel = true;
+        for port in [6007, 6006] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let result = manager
+                .start(
+                    connection_to_peer().await,
+                    listener,
+                    "123_2".into(),
+                    None,
+                    port,
+                )
+                .await;
+            if port == 6007 {
+                assert!(result.unwrap_err().contains("SSH forwarding"));
+                assert_eq!(manager.active(), 0);
+                continue;
+            }
+            let info = result.unwrap();
+            assert_eq!(info["local_address"], address.to_string());
+            assert_eq!(manager.list()[0]["node"], "compute7");
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(b"request").await.unwrap();
+            let mut data = [0; 7];
+            stream.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"request");
+            manager
+                .manage(
+                    &config,
+                    Tunnel::Close {
+                        id: info["id"].as_str().unwrap().to_owned(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(manager.active(), 0);
+            assert_eq!(stream.read(&mut data).await.unwrap(), 0);
+            assert!(TcpStream::connect(address).await.is_err());
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn commands_drain_while_sending_and_require_exit_status() {
     timeout(Duration::from_secs(5), async {
-        let key = test_key(4);
-        let public = key.public_key().to_openssh().unwrap();
-        let keys = spawn_blocking(move || {
-            lookup(&format!("local.invalid {public}"), "local.invalid", 22).unwrap()
-        })
-        .await
-        .unwrap();
-        let (client_io, server_io) = tokio::io::duplex(65536);
-        let server = server::Config {
-            keys: vec![key],
-            window_size: 65536,
-            ..Default::default()
-        };
-        let peer = tokio::spawn(server::run_stream(
-            Arc::new(server),
-            server_io,
-            Peer::default(),
-        ));
-        let options = client::Config {
-            preferred: keys.preferred(),
-            channel_buffer_size: 2,
-            ..Default::default()
-        };
-        let mut session = client::connect_stream(Arc::new(options), client_io, keys)
-            .await
-            .unwrap();
-        let _server = peer.await.unwrap().unwrap();
-        assert!(session.authenticate_none("tester").await.unwrap().success());
-        let connection = Connection { session };
+        let connection = connection_to_peer().await;
         let input = vec![b'a'; 262144];
         let output = connection.run("count", Some(&input), 6).await.unwrap();
         assert_eq!(output.stdout, "aaaaaa");

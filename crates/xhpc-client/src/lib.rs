@@ -4,6 +4,7 @@ mod native;
 pub mod queries;
 pub mod terminal;
 pub mod transfer;
+pub mod tunnel;
 pub use login::{Lease, Login, Pty};
 #[cfg(unix)]
 mod mux;

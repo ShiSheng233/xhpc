@@ -92,6 +92,18 @@ impl Connection {
             .map_err(|e| format!("cannot open SSH session channel: {e}"))
     }
 
+    pub(crate) async fn direct(
+        &self,
+        node: &str,
+        port: u16,
+        source: u16,
+    ) -> Result<Channel<client::Msg>, String> {
+        timeout(Duration::from_secs(10), self.session.channel_open_direct_tcpip(
+            node, u32::from(port), "127.0.0.1", u32::from(source),
+        )).await.map_err(|_| "SSH port forwarding timed out")?
+            .map_err(|e| format!("SSH forwarding to {node}:{port} failed. Check the service address and login node forwarding policy ({e})"))
+    }
+
     pub async fn run(
         &self,
         command: &str,

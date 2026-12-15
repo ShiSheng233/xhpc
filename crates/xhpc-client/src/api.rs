@@ -180,6 +180,26 @@ pub struct Scancel {
     pub ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("type" = "object"))]
+pub enum Tunnel {
+    Open {
+        job_id: String,
+        #[schemars(range(min = 1, max = 65535))]
+        port: u16,
+        /// Defaults to the remote port. Use zero for an available local port.
+        #[schemars(range(max = 65535))]
+        local_port: Option<u16>,
+        /// An assigned node name for a multi-node job.
+        node: Option<String>,
+    },
+    List,
+    Close {
+        id: String,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", content = "params", rename_all = "snake_case")]
 pub enum Request {
@@ -201,6 +221,9 @@ pub enum Request {
     Files(Files),
     Edit(Edit),
     Jobs(Jobs),
+    Usage(ById),
+    Why(ById),
+    Tunnel(Tunnel),
     ExperimentOutputs {
         group: String,
     },
