@@ -100,7 +100,7 @@ export interface Directory {
   max_file_bytes: number
 }
 
-export type Preview = { path: string; size: number } & (
+export type Preview = { path: string; size: number; editable: boolean } & (
   { binary: true } | { binary?: false; text: string; page_size: number }
 )
 
@@ -135,10 +135,27 @@ export function requestTransfer(
   chinese: boolean,
   signal: AbortSignal,
 ) {
-  return fetch('/transfer', {
+  return post('/transfer', { ...intent, directory, chinese }, signal)
+}
+
+export interface RemoteText {
+  path: string
+  version: string
+  text: string
+}
+
+export function requestEdit(
+  intent: { action: 'open'; path: string } | ({ action: 'save' } & RemoteText),
+  signal: AbortSignal,
+) {
+  return post('/edit', intent, AbortSignal.any([signal, AbortSignal.timeout(45000)]))
+}
+
+function post(url: string, body: unknown, signal: AbortSignal) {
+  return fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...intent, directory, chinese }),
+    body: JSON.stringify(body),
     signal,
     redirect: 'error',
     credentials: 'omit',
@@ -152,7 +169,7 @@ function appendLog(previous: LogChunk | undefined, chunk: LogChunk): LogChunk {
   return { ...chunk, text: text.slice(-limit), note }
 }
 
-export function useView(query: Query, auto: boolean, pause: () => void) {
+export function useView(query: Query, auto: boolean, pause: () => void, editing: boolean) {
   const [data, setData] = useState<Data>()
   const [error, setError] = useState<{ status: number; message?: string }>()
   const [busy, setBusy] = useState(false)
@@ -167,11 +184,12 @@ export function useView(query: Query, auto: boolean, pause: () => void) {
     automatic.current = auto
   }, [auto])
   useEffect(() => {
-    if (!auto || !updated || busy) return
+    if (editing || !auto || !updated || busy) return
     const timer = window.setTimeout(() => refresh.current(), period * 1000)
     return () => window.clearTimeout(timer)
-  }, [auto, busy, updated, period])
+  }, [auto, busy, updated, period, editing])
   useEffect(() => {
+    if (editing) return
     if (!/^[a-f0-9]{32}$/.test(token)) {
       setError({ status: 403 })
       pause()
@@ -248,6 +266,6 @@ export function useView(query: Query, auto: boolean, pause: () => void) {
       document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('pagehide', stop)
     }
-  }, [query, pause])
+  }, [query, pause, editing])
   return { data, busy, error, updated, period, refresh: () => refresh.current() }
 }

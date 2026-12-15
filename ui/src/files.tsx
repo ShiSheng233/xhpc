@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUp, Download, File, Folder, House, Link, Upload } from 'lucide-react'
+import { ArrowRight, ArrowUp, Download, File, Folder, House, Link, Pencil, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { TableCell, TableRow } from '@/components/ui/table'
@@ -13,6 +13,7 @@ import {
 } from './api'
 import { fileLimitMessage, Grid, Language, useText } from './common'
 import { size } from './overview'
+import type { FileEditor } from './editor'
 
 type FilesQuery = Extract<Query, { view: 'files' }>
 
@@ -270,22 +271,62 @@ export function FileBrowser({
   )
 }
 
+export interface EditControls {
+  status: 'closed' | 'clean' | 'dirty'
+  setStatus: (status: EditControls['status']) => void
+  close: () => boolean
+}
+
+function EditorLoader({ path, editor }: { path: string; editor: EditControls }) {
+  const t = useText()
+  const [Editor, setEditor] = useState<typeof FileEditor>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    import('./editor').then(
+      (module) => setEditor(() => module.FileEditor),
+      () => setFailed(true),
+    )
+  }, [])
+  if (Editor) return <Editor path={path} editor={editor} />
+  return (
+    <div className="flex items-center justify-between gap-3">
+      {failed ? (
+        <p role="alert">{t('无法加载编辑器。', 'Could not load the editor.')}</p>
+      ) : (
+        <p role="status">{t('正在加载编辑器…', 'Loading editor…')}</p>
+      )}
+      <Button variant="outline" onClick={editor.close}>{t('关闭', 'Close')}</Button>
+    </div>
+  )
+}
+
 export function FilePreview({
   value,
   offset,
   change,
+  editor,
 }: {
   value: Preview
   offset: number
   change: (offset: number) => void
+  editor: EditControls
 }) {
   const t = useText()
+  if (editor.status !== 'closed') return <EditorLoader path={value.path} editor={editor} />
   const page = value.binary ? 0 : value.page_size
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <code className="wrap-anywhere">{value.path}</code>
-        <span className="text-sm text-muted-foreground">{size(value.size)}</span>
+        <div className="flex items-center gap-3">
+          <span className="text-sm text-muted-foreground">{size(value.size)}</span>
+          {value.editable && !value.binary && (
+            <Button onClick={() => editor.setStatus('clean')}>
+              <Pencil />
+              {t('编辑', 'Edit')}
+            </Button>
+          )}
+        </div>
       </div>
       {value.binary ? (
         <p>

@@ -40,7 +40,7 @@ import { useView, type Page, type Navigate, type Query, type Section } from './a
 import { OverviewPanel, TransferTable } from './overview'
 import { JobDetails, Jobs, Logs } from './jobs'
 import { ResourcesPanel } from './resources'
-import { FileBrowser, FilePreview } from './files'
+import { FileBrowser, FilePreview, type EditControls } from './files'
 import './index.css'
 
 const nav = {
@@ -161,20 +161,23 @@ interface ScreenProps {
   auto: boolean
   setAuto: (value: boolean) => void
   switchLanguage: () => void
+  editor: EditControls
 }
-function Screen({ page, go, replace, auto, setAuto, switchLanguage }: ScreenProps) {
+function Screen({ page, go, replace, auto, setAuto, switchLanguage, editor }: ScreenProps) {
   const t = useText()
   const { query } = page
   const pause = useCallback(() => setAuto(false), [setAuto])
-  const { data, updated, error, busy, refresh, period } = useView(query, auto, pause)
-  const title = t(...titles[query.view])
-  const toggle = auto
+  const editing = editor.status !== 'closed'
+  const { data, updated, error, busy, refresh, period } = useView(query, auto, pause, editing)
+  const title = editing ? t('编辑文件', 'Edit file') : t(...titles[query.view])
+  const running = auto && !editing
+  const toggle = running
     ? t('暂停自动刷新', 'Pause auto-refresh')
     : t('开启自动刷新', 'Resume auto-refresh')
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
-    document.title = `${title} | XJTLU HPC`
-  }, [title])
+    document.title = `${editor.status === 'dirty' ? '* ' : ''}${title} | XJTLU HPC`
+  }, [title, editor.status])
   useEffect(() => {
     window.scrollTo(0, 0)
     if (history.state) heading.current?.focus({ preventScroll: true })
@@ -216,20 +219,20 @@ function Screen({ page, go, replace, auto, setAuto, switchLanguage }: ScreenProp
             size="sm"
             aria-label={toggle}
             title={toggle}
-            aria-pressed={auto}
-            disabled={error?.status === 403}
+            aria-pressed={running}
+            disabled={editing || error?.status === 403}
             onClick={() => setAuto(!auto)}
             className="text-muted-foreground"
           >
-            {auto ? <Pause /> : <Play />}
+            {running ? <Pause /> : <Play />}
             <span className="hidden sm:inline">
-              {auto ? t(`每 ${period} 秒`, `Every ${period}s`) : t('已暂停', 'Paused')}
+              {running ? t(`每 ${period} 秒`, `Every ${period}s`) : t('已暂停', 'Paused')}
             </span>
           </Button>
           <Button
             variant="outline"
             size="sm"
-            disabled={busy || error?.status === 403}
+            disabled={editing || busy || error?.status === 403}
             aria-label={t('立即刷新', 'Refresh now')}
             onClick={refresh}
           >
@@ -282,6 +285,7 @@ function Screen({ page, go, replace, auto, setAuto, switchLanguage }: ScreenProp
           <FilePreview
             value={data.value}
             offset={query.offset}
+            editor={editor}
             change={(offset) => replace({ ...query, offset })}
           />
         )}
@@ -319,26 +323,50 @@ function App() {
   const [language, switchLanguage] = usePreference('xhpc.language', ['zh', 'en'] as const)
   const [auto, setAuto] = useState(true)
   const pages = useRef<Page[]>([{ query: { view: 'overview' }, section: 'overview' }])
+  const current = useRef(0)
+  const [status, setStatus] = useState<EditControls['status']>('closed')
+  const close = useCallback(() => {
+    if (status === 'dirty' && !window.confirm(
+      language === 'zh' ? '放弃未保存的更改并离开编辑器？' : 'Discard unsaved changes and leave the editor?',
+    )) return false
+    setStatus('closed')
+    return true
+  }, [status, language])
+  useEffect(() => {
+    if (status !== 'dirty') return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [status])
   const [page, setPage] = useState(pages.current[0])
   useEffect(() => {
     document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'
   }, [language])
   useEffect(() => {
     const back = (e: PopStateEvent) => {
-      if (pages.current[e.state]) setPage(pages.current[e.state])
+      if (e.state === current.current || !pages.current[e.state]) return
+      // popstate arrives after traversal. Cancel by restoring the original entry without remounting.
+      if (!close()) return history.go(current.current - e.state)
+      current.current = e.state
+      setPage(pages.current[e.state])
     }
     window.addEventListener('popstate', back)
     return () => window.removeEventListener('popstate', back)
-  }, [])
+  }, [close])
   const go: Navigate = (query, section = page.section) => {
-    const index = history.state + 1
+    if (!close()) return
+    const index = ++current.current
     pages.current.splice(index, Infinity, { query, section })
     history.pushState(index, '', '/')
     setPage(pages.current[index])
   }
   function replace(query: Query) {
+    if (!close()) return
     const next = { ...page, query }
-    pages.current[history.state] = next
+    pages.current[current.current] = next
     setPage(next)
   }
   return (
@@ -347,7 +375,8 @@ function App() {
         <SidebarProvider>
           <Navigation section={page.section} go={go} />
           <Screen
-            key={`${history.state}-${JSON.stringify(page.query)}`}
+            key={`${current.current}-${JSON.stringify(page.query)}`}
+            editor={{ status, setStatus, close }}
             {...{ page, go, replace, auto, setAuto, switchLanguage }}
           />
         </SidebarProvider>

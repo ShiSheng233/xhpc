@@ -9,6 +9,8 @@ export default defineConfig({
     outDir: process.env.XHPC_UI_OUT || 'dist',
     emptyOutDir: false,
     license: { fileName: 'licenses.md' },
-    rolldownOptions: { output: { entryFileNames: 'app.js', assetFileNames: 'app[extname]' } },
+    rolldownOptions: {
+      output: { entryFileNames: 'app.js', chunkFileNames: '[name].js', assetFileNames: 'app[extname]' },
+    },
   },
 })
