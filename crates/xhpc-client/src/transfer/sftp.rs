@@ -5,6 +5,7 @@ use super::{
     policy::{self, Filters},
 };
 use crate::api::Direction;
+use futures_util::{StreamExt, stream::FuturesOrdered};
 use russh_sftp::{
     client::SftpSession,
     protocol::{FileAttributes, OpenFlags},
@@ -24,7 +25,7 @@ use tokio::{
 };
 
 const CHUNK: usize = 128 * 1024;
-const PREVIEW_LIMIT: usize = 256;
+pub(super) const PREVIEW_LIMIT: usize = 256;
 
 pub(super) struct Item {
     pub relative: String,
@@ -78,6 +79,17 @@ impl Plan {
             target.directory(session, false).await?;
             target = target.join(source.basename()?);
         }
+        // -s suppresses shell evaluation but remote rsync can still glob.
+        if input.rsync {
+            let remote = if input.direction == Direction::Pull {
+                &source
+            } else {
+                &target
+            };
+            if remote.text().contains(['*', '?', '[']) {
+                return Err("rsync requires a literal remote path".into());
+            }
+        }
         Ok((
             Self {
                 source,
@@ -111,12 +123,30 @@ impl Inner {
             manifest.update(root.text().as_bytes());
             manifest.update([0]);
         }
-        let mut pending = vec![(String::new(), root)];
+        let mut pending = vec![(String::new(), root, true)];
+        // Preserve traversal order for checkpoints and previews, but overlap DTN requests.
+        // A SHA-256 comparison opens a pipelined reader, so bound those more tightly.
+        let hash_files = job.input.verify && !job.input.rsync;
+        let window = if hash_files { 2 } else { 16 };
         let previous = job.checkpoint.lock().unwrap().writing.clone();
+        let mut checks = FuturesOrdered::new();
         let mut total = 0u64;
         let mut skipped = 0;
         let mut local_names = HashSet::new();
-        while let Some((relative, kind)) = pending.pop() {
+        while !pending.is_empty() || !checks.is_empty() {
+            if pending.is_empty() || checks.len() == window {
+                let next: Result<Option<Item>> = checks.next().await.unwrap();
+                if let Some(item) = next? {
+                    total = total
+                        .checked_add(item.source.size)
+                        .ok_or("transfer size overflow")?;
+                    plan.files.push(item);
+                } else {
+                    skipped += 1;
+                }
+                continue;
+            }
+            let (relative, kind, parent_exists) = pending.pop().unwrap();
             let source = plan.source.join(&relative);
             let target = plan.target.join(&relative);
             let directory = kind == Kind::Directory;
@@ -152,11 +182,17 @@ impl Inner {
             manifest.update([0]);
             if directory {
                 manifest.update([0]);
-                match target.stat(session).await? {
-                    Some(Kind::Directory) => {}
-                    None if selected => plan.folders.push(relative.clone()),
-                    None => {}
-                    _ => return Err(format!("unsafe directory destination {}", target.text())),
+                let exists = if parent_exists {
+                    match target.stat(session).await? {
+                        Some(Kind::Directory) => true,
+                        None => false,
+                        _ => return Err(format!("unsafe directory destination {}", target.text())),
+                    }
+                } else {
+                    false
+                };
+                if !exists && selected {
+                    plan.folders.push(relative.clone());
                 }
                 for (name, child) in source.children(session).await?.into_iter().rev() {
                     let child_path = if relative.is_empty() {
@@ -164,7 +200,7 @@ impl Inner {
                     } else {
                         format!("{relative}/{name}")
                     };
-                    pending.push((child_path, child));
+                    pending.push((child_path, child, exists));
                 }
                 continue;
             }
@@ -182,31 +218,37 @@ impl Inner {
             manifest.update(stamp.size.to_be_bytes());
             manifest.update(stamp.seconds.to_be_bytes());
             manifest.update(stamp.nanos.to_be_bytes());
-            let existing = target.file(session).await?;
-            if let Some((writing, original)) = &previous
-                && writing == &relative
-                && *original != existing
-            {
-                let part = target.parent()?.join(&format!(".xhpc-{}.part", job.id));
-                if part.file(session).await?.is_some() {
-                    return Err("destination changed while a partial was pending".into());
+            let previous = previous.as_ref();
+            checks.push_back(async move {
+                let existing = if parent_exists {
+                    target.file(session).await?
+                } else {
+                    None
+                };
+                if let Some((writing, original)) = previous
+                    && writing == &relative
+                    && *original != existing
+                {
+                    let part = target.parent()?.join(&format!(".xhpc-{}.part", job.id));
+                    if part.file(session).await?.is_some() {
+                        return Err("destination changed while a partial was pending".into());
+                    }
                 }
-            }
-            if existing
-                .is_some_and(|other| other.size == stamp.size && other.seconds == stamp.seconds)
-                && (!job.input.verify
-                    || digest(&source, session).await? == digest(&target, session).await?)
-            {
-                skipped += 1;
-                continue;
-            }
-            total = total
-                .checked_add(stamp.size)
-                .ok_or("transfer size overflow")?;
-            plan.files.push(Item {
-                relative,
-                source: stamp,
-                target: existing,
+                // rsync --checksum compares at each end without downloading the remote file.
+                let same_stamp = existing.is_some_and(|other| {
+                    other.size == stamp.size && other.seconds == stamp.seconds
+                });
+                if same_stamp
+                    && (!job.input.verify
+                        || hash_files && same_content(&source, &target, session).await?)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(Item {
+                    relative,
+                    source: stamp,
+                    target: existing,
+                }))
             });
         }
         let fingerprint = hex::encode(manifest.finalize());
@@ -255,6 +297,20 @@ impl Inner {
         }
         if job.input.rsync {
             rsync_partials(job, session, &plan).await?;
+            // DTN rsync 3.1.3 lacks --mkpath. Let --files-from handle descendants.
+            if plan.directory {
+                if !job.input.dry_run {
+                    plan.target.directory(session, true).await?;
+                }
+            } else if !plan
+                .target
+                .parent()?
+                .directory(session, !job.input.dry_run)
+                .await?
+            {
+                // A dry run cannot chdir to a missing parent. The preview is complete.
+                return Ok(None);
+            }
             return Ok(Some(plan));
         }
         if !job.input.dry_run {
@@ -278,11 +334,19 @@ impl Inner {
 
 async fn rsync_partials(job: &Job, session: &SftpSession, plan: &Plan) -> Result<()> {
     let partial = format!(".xhpc-{}.rsync", job.id);
+    let mut absent = HashSet::new();
     for item in &plan.files {
+        let parent = item.relative.rsplit_once('/').map_or("", |(dir, _)| dir);
+        if absent.contains(parent) {
+            continue;
+        }
         let target = plan.target.join(&item.relative);
         let dir = target.parent()?.join(&partial);
         match dir.stat(session).await? {
-            None => continue,
+            None => {
+                absent.insert(parent);
+                continue;
+            }
             Some(Kind::Directory) => {}
             _ => return Err("unsafe rsync partial directory".into()),
         }
@@ -301,6 +365,11 @@ async fn rsync_partials(job: &Job, session: &SftpSession, plan: &Plan) -> Result
         }
     }
     Ok(())
+}
+
+async fn same_content(source: &Location, target: &Location, session: &SftpSession) -> Result<bool> {
+    let (left, right) = tokio::try_join!(digest(source, session), digest(target, session))?;
+    Ok(left == right)
 }
 
 async fn digest(location: &Location, session: &SftpSession) -> Result<[u8; 32]> {
@@ -336,13 +405,11 @@ pub(super) async fn prefix(
     let mut right = vec![0; CHUNK];
     while offset > 0 {
         let count = offset.min(CHUNK as u64) as usize;
-        source
-            .read_exact(&mut left[..count])
-            .await
-            .map_err(message)?;
-        dest.read_exact(&mut right[..count])
-            .await
-            .map_err(message)?;
+        tokio::try_join!(
+            source.read_exact(&mut left[..count]),
+            dest.read_exact(&mut right[..count])
+        )
+        .map_err(message)?;
         if left[..count] != right[..count] {
             return Err("partial bytes do not match source".into());
         }
@@ -383,7 +450,6 @@ async fn stream(
         offset += len as u64;
         meter.update(base + offset).await?;
     }
-    dest.flush().await.map_err(message)?;
     Ok(hash)
 }
 
@@ -396,12 +462,18 @@ async fn copy(
     base: u64,
 ) -> Result<()> {
     let job = meter.job;
-    source.parent()?.directory(session, false).await?;
+    let source_parent = source.parent()?;
+    let parent = target.parent()?;
+    let (_, parent_exists) = tokio::try_join!(
+        source_parent.directory(session, false),
+        parent.directory(session, false)
+    )?;
     if source.file(session).await? != Some(item.source) {
         return Err("source changed during transfer".into());
     }
-    let parent = target.parent()?;
-    parent.directory(session, true).await?;
+    if !parent_exists {
+        parent.directory(session, true).await?;
+    }
     let part = parent.join(&format!(".xhpc-{}.part", job.id));
     let partial = part.file(session).await?;
     let writing = (item.relative.clone(), item.target);
@@ -431,6 +503,7 @@ async fn copy(
                 }
             }
             let hash = stream(&mut reader, &mut writer, size, offset, meter, base).await?;
+            writer.flush().await.map_err(message)?;
             let file = writer.into_std().await;
             let time = UNIX_EPOCH + Duration::from_secs(item.source.seconds);
             spawn_blocking(move || file.set_modified(time))
@@ -456,6 +529,8 @@ async fn copy(
             times.atime = Some(seconds);
             times.mtime = Some(seconds);
             writer.set_metadata(times).await.map_err(message)?;
+            // close checks every pending WRITE and CLOSE reply. SFTP flush would
+            // additionally force a GPFS sync for each file in a bulk upload.
             writer.close().await.map_err(message)?;
             hash
         }

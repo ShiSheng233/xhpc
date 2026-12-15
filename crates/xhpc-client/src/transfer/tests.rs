@@ -280,6 +280,10 @@ fn rsync_progress_only_counts_byte_reports() {
         rsync::progress_bytes(b"  20,100  21% 1.2MB/s 0:00:12"),
         Some(20100)
     );
+    assert_eq!(
+        rsync::progress_bytes(b"  4194304B 100% 10MB/s"),
+        Some(4194304)
+    );
     assert_eq!(rsync::progress_bytes(b"  1024 report.csv"), None);
 }
 
@@ -554,6 +558,58 @@ async fn preview_and_verified_resume_preserve_unrelated_files_and_reject_mismatc
             .contains("source or DTN changed")
     );
     assert_eq!(fs::read(&output).unwrap(), b"fictional contents");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_transfer_can_be_cancelled_without_opening_a_connection() {
+    let temp = tempdir().unwrap();
+    let manager = Transfers::new(config(), &temp.path().join("state"), None).unwrap();
+    let _busy = manager.0.slots.acquire_many(4).await.unwrap();
+    let job = manager
+        .start(request(&temp.path().join("file")))
+        .await
+        .unwrap();
+    assert_eq!(job["status"], "queued");
+    let cancel = Request {
+        action: TransferAction::Cancel,
+        id: Some(job["id"].as_str().unwrap().into()),
+    };
+    let result = tokio::time::timeout(Duration::from_secs(1), manager.manage(cancel))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["status"], "cancelled");
+    assert_eq!(manager.active(), 0);
+}
+
+#[tokio::test]
+async fn rsync_prepares_missing_parents_only_for_real_transfers() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("note.txt"), b"report").unwrap();
+    let manager = Transfers::new(config(), &root.join("state"), None).unwrap();
+    let (client, server) = tokio::io::duplex(8192);
+    server::run(server, Fixture(root.clone())).await;
+    let session = SftpSession::new(client).await.unwrap();
+    let output = root.join("new/results/report.txt");
+    for dry_run in [true, false] {
+        let mut input = request(&output);
+        input.rsync = true;
+        input.dry_run = dry_run;
+        let job = Job::new(manager.0.dir.clone(), record(input));
+        let filters = policy::Filters::new(&job.input).unwrap();
+        let plan = manager.0.prepare(&job, &session, filters).await.unwrap();
+        if dry_run {
+            assert_eq!(job.view()["preview"][0], output.to_str().unwrap());
+            assert!(!root.join("new").exists());
+            assert!(plan.is_none());
+        } else {
+            assert!(output.parent().unwrap().is_dir());
+            assert!(!output.exists());
+            assert_eq!(plan.unwrap().target, Location::Local(output.clone()));
+        }
+    }
     session.close().await.unwrap();
 }
 

@@ -248,6 +248,8 @@ struct Inner {
     dir: PathBuf,
     protected: policy::Protected,
     registry: Mutex<Registry>,
+    slots: tokio::sync::Semaphore,
+    edit_key: ring::hmac::Key,
 }
 
 pub struct Transfers(Arc<Inner>);
@@ -298,6 +300,8 @@ impl Transfers {
             dir,
             protected,
             registry: Mutex::new(registry),
+            slots: tokio::sync::Semaphore::new(4),
+            edit_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, Uuid::new_v4().as_bytes()),
         })))
     }
 
@@ -503,8 +507,15 @@ impl Inner {
         let result = match job.save().await {
             Ok(()) => {
                 let _ = ready.send(Ok(job.view()));
-                job.progress.lock().unwrap().status = Status::Running;
-                self.run(&job, filters).await
+                tokio::select! {
+                    biased;
+                    _ = job.cancel.cancelled() => Ok(Status::Cancelled),
+                    permit = self.slots.acquire() => {
+                        let _permit = permit.expect("transfer semaphore stays open");
+                        job.progress.lock().unwrap().status = Status::Running;
+                        self.run(&job, filters).await
+                    }
+                }
             }
             Err(error) => {
                 let _ = ready.send(Err(error.clone()));
@@ -513,16 +524,10 @@ impl Inner {
         };
         job.connected.store(false, Ordering::Relaxed);
         *job.paths.lock().unwrap() = None;
-        let status = if job.cancel.is_cancelled() {
-            if self.registry.lock().unwrap().closing {
-                Status::Interrupted
-            } else {
-                Status::Cancelled
-            }
-        } else if result.is_err() {
-            Status::Failed
-        } else {
-            Status::Completed
+        let status = match result {
+            Ok(Status::Cancelled) if self.registry.lock().unwrap().closing => Status::Interrupted,
+            Ok(status) => status,
+            Err(_) => Status::Failed,
         };
         let saving = job.clone();
         let saved = spawn_blocking(move || saving.persist(Some((status, result.err()))))
@@ -538,31 +543,32 @@ impl Inner {
         }
     }
 
-    async fn run(&self, job: &Arc<Job>, filters: policy::Filters) -> Result<()> {
+    async fn run(&self, job: &Arc<Job>, filters: policy::Filters) -> Result<Status> {
         let conn = tokio::select! {
             biased;
-            _ = job.cancel.cancelled() => return Ok(()),
+            _ = job.cancel.cancelled() => return Ok(Status::Cancelled),
             conn = Connection::connect(&self.config, &self.config.transfer) => conn?,
         };
         job.connected.store(true, Ordering::Relaxed);
         let result = tokio::select! {
             biased;
-            _ = job.cancel.cancelled() => Ok(None),
             result = async {
                 let session = open_sftp(&conn).await?;
                 let result = self.prepare(job, &session, filters).await;
                 let _ = session.close().await;
                 result
             } => result,
+            _ = job.cancel.cancelled() => {
+                conn.close().await;
+                return Ok(Status::Cancelled);
+            }
         };
         conn.close().await;
         job.connected.store(false, Ordering::Relaxed);
-        if let Some(plan) = result?
-            && !job.cancel.is_cancelled()
-        {
-            rsync::run(job, self.config.clone(), plan).await?;
+        match result? {
+            Some(plan) => rsync::run(job, self.config.clone(), plan).await,
+            None => Ok(Status::Completed),
         }
-        Ok(())
     }
 }
 

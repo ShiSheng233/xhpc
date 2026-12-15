@@ -10,6 +10,7 @@ publish.workspace = true
 dotenvy.workspace = true
 serde.workspace = true
 xhpc-config.workspace = true
+futures-util.workspace = true
 xhpc-slurm.workspace = true
 base64.workspace = true
 ring.workspace = true

@@ -1,3 +1,4 @@
+use super::sftp::PREVIEW_LIMIT;
 use super::{Job, Location, Meter, Result, message, sftp::Plan};
 use std::{
     path::Path,
@@ -45,13 +46,7 @@ fn argument(
     command: &mut std::process::Command,
 ) -> Result<String> {
     let mut arg = match endpoint {
-        Location::Remote(path) => {
-            // -s suppresses shell evaluation but remote rsync can still glob.
-            if path.contains(['*', '?', '[']) {
-                return Err("rsync requires a literal remote path".into());
-            }
-            format!("{host}:{path}")
-        }
+        Location::Remote(path) => format!("{host}:{path}"),
         Location::Local(path) => {
             // A Windows drive colon would be parsed as a remote host by rsync.
             let cwd = path
@@ -88,7 +83,6 @@ fn command(config: &Config, job: &Job, plan: &Plan) -> Result<std::process::Comm
         .stderr(Stdio::null())
         .args([
             "-s",
-            "--mkpath",
             "--times",
             "--omit-dir-times",
             "--no-links",
@@ -105,6 +99,12 @@ fn command(config: &Config, job: &Job, plan: &Plan) -> Result<std::process::Comm
     }
     if job.input.verify {
         cmd.arg("--checksum");
+        // Only the endpoints know which candidates actually differ after --checksum.
+        cmd.arg(if job.input.dry_run {
+            "--out-format=xhpc %i %l %n"
+        } else {
+            "--out-format=xhpc %i %l"
+        });
     } else {
         cmd.arg("--ignore-times");
     }
@@ -122,27 +122,103 @@ pub(super) fn progress_bytes(line: &[u8]) -> Option<u64> {
     let mut fields = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
     let bytes = fields.next()?;
     fields.next()?.strip_suffix('%')?.parse::<u8>().ok()?;
-    bytes.replace(',', "").parse().ok()
+    let bytes = bytes.strip_suffix('B').unwrap_or(bytes);
+    if bytes.contains(',') {
+        bytes.replace(',', "").parse().ok()
+    } else {
+        bytes.parse().ok()
+    }
 }
 
-async fn progress(mut stdout: ChildStdout, job: &Arc<Job>) -> Result<()> {
+// In the C locale rsync escapes individual non-printable bytes as \#ooo.
+// Decode for display only. Paths used to transfer data always come from Plan.
+fn display_name(mut encoded: &[u8]) -> Result<String> {
+    let mut name = Vec::with_capacity(encoded.len());
+    while let Some((&byte, rest)) = encoded.split_first() {
+        if let [
+            b'\\',
+            b'#',
+            a @ b'0'..=b'3',
+            b @ b'0'..=b'7',
+            c @ b'0'..=b'7',
+            tail @ ..,
+        ] = encoded
+        {
+            name.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+            encoded = tail;
+        } else {
+            name.push(byte);
+            encoded = rest;
+        }
+    }
+    String::from_utf8(name).map_err(message)
+}
+
+#[derive(Default)]
+struct Changes {
+    files: usize,
+    bytes: u64,
+    preview: Vec<String>,
+}
+
+impl Changes {
+    fn record(&mut self, line: &[u8], plan: &Plan, preview: bool) -> Result<()> {
+        let mut fields = line.splitn(3, |&b| b == b' ');
+        let item = fields.next().unwrap();
+        if item.get(1) != Some(&b'f') {
+            return Ok(());
+        }
+        self.files += 1;
+        // A timestamp-only change updates the file but sends no file data.
+        if matches!(item[0], b'<' | b'>') {
+            let size = fields
+                .next()
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .ok_or("invalid rsync file length")?;
+            self.bytes = self
+                .bytes
+                .checked_add(size)
+                .ok_or("transfer size overflow")?;
+        } else {
+            fields.next();
+        }
+        if preview && self.preview.len() < PREVIEW_LIMIT {
+            let path = if plan.directory {
+                let name = display_name(fields.next().ok_or("missing rsync filename")?)?;
+                plan.target.join(&name)
+            } else {
+                plan.target.clone()
+            };
+            self.preview.push(path.text().to_owned());
+        }
+        Ok(())
+    }
+}
+
+async fn progress(mut stdout: ChildStdout, job: &Arc<Job>, plan: &Plan) -> Result<Changes> {
+    let mut changes = Changes::default();
     let mut meter = Meter::new(job);
     let mut buffer = [0; 4096];
     let mut line = Vec::with_capacity(256);
     loop {
         let len = stdout.read(&mut buffer).await.map_err(message)?;
         if len == 0 {
-            return Ok(());
+            return Ok(changes);
         }
         for &byte in &buffer[..len] {
             if matches!(byte, b'\r' | b'\n') {
-                if !job.input.dry_run
+                if job.input.verify
+                    && let Some(item) = line.strip_prefix(b"xhpc ")
+                {
+                    changes.record(item, plan, job.input.dry_run)?;
+                } else if !job.input.dry_run
                     && let Some(bytes) = progress_bytes(&line)
                 {
                     meter.update(bytes).await?;
                 }
                 line.clear();
-            } else if line.len() < 256 {
+            } else if line.len() < 32 * 1024 {
                 line.push(byte);
             }
         }
@@ -173,14 +249,27 @@ async fn terminate(child: &mut Child) {
     }
 }
 
-pub(super) async fn run(job: &Arc<Job>, config: Arc<Config>, plan: Plan) -> Result<()> {
+async fn cancellation(job: &Job) {
+    job.cancel.cancelled().await;
+    // The last progress report can precede rename and the SSH exit status.
+    // Give rsync a bounded chance to confirm completion before interrupting it.
+    let finishing = {
+        let progress = job.progress.lock().unwrap();
+        progress.total > 0 && progress.bytes == progress.total
+    };
+    if finishing {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+pub(super) async fn run(job: &Arc<Job>, config: Arc<Config>, plan: Plan) -> Result<super::Status> {
     let worker = job.clone();
     let (cmd, plan) =
         spawn_blocking(move || command(&config, &worker, &plan).map(|cmd| (cmd, plan)))
             .await
             .map_err(message)??;
     if job.cancel.is_cancelled() {
-        return Ok(());
+        return Ok(super::Status::Cancelled);
     }
     let mut child = Command::from(cmd)
         .kill_on_drop(true)
@@ -191,20 +280,39 @@ pub(super) async fn run(job: &Arc<Job>, config: Arc<Config>, plan: Plan) -> Resu
     let stdout = child.stdout.take().unwrap();
     let result = tokio::select! {
         biased;
-        _ = job.cancel.cancelled() => None,
         value = async {
-            tokio::try_join!(manifest(stdin, &plan), progress(stdout, job), async { child.wait().await.map_err(message) })
+            tokio::try_join!(manifest(stdin, &plan), progress(stdout, job, &plan), async { child.wait().await.map_err(message) })
         } => Some(value),
+        _ = cancellation(job) => None,
     };
     match result {
-        Some(Ok(((), (), status))) if status.success() => {
+        Some(Ok(((), mut changes, status))) if status.success() => {
+            let mut progress = job.progress.lock().unwrap();
+            if job.input.verify {
+                progress.skipped += plan.files.len().saturating_sub(changes.files);
+                progress.files = changes.files;
+                progress.total = changes.bytes;
+                if job.input.dry_run {
+                    for dir in plan
+                        .folders
+                        .iter()
+                        .take(PREVIEW_LIMIT - changes.preview.len())
+                    {
+                        changes
+                            .preview
+                            .push(plan.target.join(dir).text().to_owned());
+                    }
+                    progress.preview_truncated =
+                        changes.preview.len() < changes.files + plan.folders.len();
+                    progress.preview = changes.preview;
+                }
+            }
             if !job.input.dry_run {
-                let mut progress = job.progress.lock().unwrap();
                 progress.bytes = progress.total;
             }
-            Ok(())
+            Ok(super::Status::Completed)
         }
-        Some(Ok(((), (), status))) => Err(format!(
+        Some(Ok(((), _, status))) => Err(format!(
             "DTN rsync failed ({status}), check transport and rsync compatibility"
         )),
         Some(Err(err)) => {
@@ -213,7 +321,32 @@ pub(super) async fn run(job: &Arc<Job>, config: Arc<Config>, plan: Plan) -> Resu
         }
         None => {
             terminate(&mut child).await;
-            Ok(())
+            Ok(super::Status::Cancelled)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verified_preview_counts_data_and_metadata_separately() {
+        let plan = Plan {
+            source: Location::Local("data".into()),
+            target: Location::Remote("/lab".into()),
+            directory: true,
+            files: vec![],
+            folders: vec![],
+        };
+        let mut changes = Changes::default();
+        changes.record(b"cd+++++++++ 96 sub/", &plan, true).unwrap();
+        changes
+            .record(br"<fc........ 42 sub/\#346\#225\#260 1", &plan, true)
+            .unwrap();
+        changes.record(b".f..t...... 10 same", &plan, true).unwrap();
+        assert_eq!(changes.files, 2);
+        assert_eq!(changes.bytes, 42);
+        assert_eq!(changes.preview, ["/lab/sub/数 1", "/lab/same"]);
     }
 }
