@@ -32,11 +32,20 @@ import {
 } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Separator } from '@/components/ui/separator'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Skeleton } from '@/components/ui/skeleton'
 import { fileLimitMessage, Language, useText } from './common'
-import { useView, type Page, type Navigate, type Query, type Section } from './api'
+import {
+  useCluster,
+  useView,
+  type Cluster,
+  type Page,
+  type Navigate,
+  type Query,
+  type Section,
+} from './api'
 import { OverviewPanel, TransferTable } from './overview'
 import { JobDetails, Jobs, Logs } from './jobs'
 import { ResourcesPanel } from './resources'
@@ -154,8 +163,32 @@ function Navigation({ section, go }: { section: Section; go: Navigate }) {
   )
 }
 
+function ClusterLabel({ campus, login_host, transfer_host }: Cluster) {
+  const t = useText()
+  return (
+    <div className="flex w-full items-center gap-3 pb-2 text-xs sm:gap-4">
+      <Badge>
+        {campus === 'custom'
+          ? t('自定义集群', 'Custom cluster')
+          : t(`${campus} 集群`, `${campus} cluster`)}
+      </Badge>
+      <dl className="flex min-w-0 flex-wrap gap-x-4 gap-y-0.5">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <dt className="shrink-0 text-muted-foreground">{t('登录', 'Login')}</dt>
+          <dd className="overflow-x-auto font-mono whitespace-nowrap">{login_host}</dd>
+        </div>
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <dt className="shrink-0 text-muted-foreground">DTN</dt>
+          <dd className="overflow-x-auto font-mono whitespace-nowrap">{transfer_host}</dd>
+        </div>
+      </dl>
+    </div>
+  )
+}
+
 interface ScreenProps {
   page: Page
+  cluster: Cluster | undefined
   go: Navigate
   replace: (query: Query) => void
   auto: boolean
@@ -163,7 +196,7 @@ interface ScreenProps {
   switchLanguage: () => void
   editor: EditControls
 }
-function Screen({ page, go, replace, auto, setAuto, switchLanguage, editor }: ScreenProps) {
+function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, editor }: ScreenProps) {
   const t = useText()
   const { query } = page
   const pause = useCallback(() => setAuto(false), [setAuto])
@@ -184,7 +217,7 @@ function Screen({ page, go, replace, auto, setAuto, switchLanguage, editor }: Sc
   }, [])
   return (
     <SidebarInset className="min-w-0">
-      <header className="sticky top-0 z-10 flex h-13 items-center gap-2 border-b bg-background px-3 sm:gap-3 sm:px-4">
+      <header className="sticky top-0 z-10 flex flex-wrap items-center gap-x-2 border-b bg-background px-3 sm:gap-x-3 sm:px-4">
         <SidebarTrigger aria-label={t('切换侧栏', 'Toggle sidebar')} />
         <Separator
           orientation="vertical"
@@ -200,11 +233,11 @@ function Screen({ page, go, replace, auto, setAuto, switchLanguage, editor }: Sc
             <ArrowLeft />
           </Button>
         )}
-        <h1 ref={heading} tabIndex={-1} className="truncate outline-none">
+        <h1 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate outline-none">
           {title}
           {'id' in query && ` #${query.id}`}
         </h1>
-        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="flex h-13 shrink-0 items-center gap-1 sm:gap-2">
           <Button
             variant="ghost"
             size="sm"
@@ -240,6 +273,7 @@ function Screen({ page, go, replace, auto, setAuto, switchLanguage, editor }: Sc
             <span className="hidden sm:inline">{t('立即刷新', 'Refresh now')}</span>
           </Button>
         </div>
+        {cluster && <ClusterLabel {...cluster} />}
       </header>
       <div
         aria-busy={busy}
@@ -320,6 +354,7 @@ function Screen({ page, go, replace, auto, setAuto, switchLanguage, editor }: Sc
 }
 
 function App() {
+  const cluster = useCluster()
   const [language, switchLanguage] = usePreference('xhpc.language', ['zh', 'en'] as const)
   const [auto, setAuto] = useState(true)
   const pages = useRef<Page[]>([{ query: { view: 'overview' }, section: 'overview' }])
@@ -377,7 +412,7 @@ function App() {
           <Screen
             key={`${current.current}-${JSON.stringify(page.query)}`}
             editor={{ status, setStatus, close }}
-            {...{ page, go, replace, auto, setAuto, switchLanguage }}
+            {...{ page, cluster, go, replace, auto, setAuto, switchLanguage }}
           />
         </SidebarProvider>
       </TooltipProvider>

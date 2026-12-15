@@ -127,6 +127,34 @@ const interval = {
   preview: 60,
 }
 
+export interface Cluster {
+  campus: string
+  login_host: string
+  transfer_host: string
+}
+
+function fetchView(payload: string, signal: AbortSignal) {
+  return fetch('/view', {
+    headers: { Authorization: `Bearer ${token}`, 'X-Xhpc-View': payload },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+    redirect: 'error',
+    credentials: 'omit',
+  })
+}
+
+export function useCluster() {
+  const [cluster, setCluster] = useState<Cluster>()
+  useEffect(() => {
+    if (!/^[a-f0-9]{32}$/.test(token)) return
+    const controller = new AbortController()
+    void fetchView(JSON.stringify({ view: 'cluster' }), controller.signal)
+      .then(async response => response.ok ? response.json() : undefined)
+      .then(setCluster, () => setCluster(undefined))
+    return () => controller.abort()
+  }, [])
+  return cluster
+}
+
 export type TransferIntent = { action: 'upload' } | { action: 'download'; name: string }
 
 export function requestTransfer(
@@ -213,12 +241,7 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
         (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
       )
       try {
-        const response = await fetch('/view', {
-          headers: { Authorization: `Bearer ${token}`, 'X-Xhpc-View': payload },
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]),
-          redirect: 'error',
-          credentials: 'omit',
-        })
+        const response = await fetchView(payload, controller.signal)
         if (!response.ok) {
           const message = response.status === 502 ? await response.text() : undefined
           if (!controller.signal.aborted) {

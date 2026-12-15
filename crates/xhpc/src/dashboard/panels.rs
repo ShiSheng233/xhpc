@@ -12,6 +12,7 @@ use crate::service::Service;
 #[serde(tag = "view", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum View {
     Overview {},
+    Cluster {},
     Queue {
         group: Option<String>,
     },
@@ -45,6 +46,14 @@ impl View {
         let history = matches!(self, Self::History { .. });
         let request = match self {
             Self::Overview {} => Request::Status,
+            Self::Cluster {} => {
+                let config = service.config();
+                return Ok(serde_json::json!({
+                    "campus": config.campus(),
+                    "login_host": config.login.endpoint.host,
+                    "transfer_host": config.transfer.host,
+                }));
+            }
             Self::Queue { group } | Self::History { group } => Request::Jobs(Jobs {
                 group,
                 history,

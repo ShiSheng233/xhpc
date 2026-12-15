@@ -70,6 +70,12 @@ impl Service {
         });
         Ok(service)
     }
+
+    #[cfg(feature = "dashboard")]
+    pub fn config(&self) -> &Config {
+        self.login.config()
+    }
+
     #[cfg(native_tray)]
     pub fn transfer_host(&self) -> Option<&str> {
         let config = self.login.config();
@@ -79,7 +85,7 @@ impl Service {
 
     #[cfg(feature = "dashboard")]
     pub fn can_edit(&self) -> bool {
-        self.login.config().permissions.can_edit()
+        self.config().permissions.can_edit()
     }
 
     #[cfg(native_tray)]
@@ -114,9 +120,18 @@ impl Service {
                 let connected = self.login.connected().await;
                 #[cfg(native_tray)]
                 self.connected.store(connected, Ordering::Relaxed);
-                Ok(
-                    json!({"daemon":true,"pid":std::process::id(),"login":connected,"dtn":self.transfers.connected(),"operations":self.login.operations(),"shells":self.sessions.list(),"transfers":self.transfers.list()}),
-                )
+                Ok(json!({
+                    "daemon": true,
+                    "pid": std::process::id(),
+                    "campus": config.campus(),
+                    "login_host": config.login.endpoint.host,
+                    "transfer_host": config.transfer.host,
+                    "login": connected,
+                    "dtn": self.transfers.connected(),
+                    "operations": self.login.operations(),
+                    "shells": self.sessions.list(),
+                    "transfers": self.transfers.list(),
+                }))
             }
             Request::Connect => {
                 self.login.connect().await?;

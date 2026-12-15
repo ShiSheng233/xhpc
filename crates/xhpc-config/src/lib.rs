@@ -252,18 +252,9 @@ impl Overlay {
         config.login.idle_timeout = self.login.idle_timeout.unwrap_or(config.login.idle_timeout);
         config.login.native = self.login.native.unwrap_or(config.login.native);
         config.tray.name = self.tray.name.unwrap_or(config.tray.name);
-        // Login-side previews and DTN writes must address the same GPFS namespace.
-        let login = &config.login.endpoint.host;
         if let Some(host) = self.transfer.host {
-            if login.eq_ignore_ascii_case(SIP_LOGIN) && host.eq_ignore_ascii_case(XEC_DTN)
-                || login.eq_ignore_ascii_case(XEC_LOGIN) && host.eq_ignore_ascii_case(SIP_DTN)
-            {
-                return Err(
-                    "login.host and transfer.host must use the same campus (SIP or XEC)".into(),
-                );
-            }
             config.transfer.host = host;
-        } else if login.eq_ignore_ascii_case(XEC_LOGIN) {
+        } else if config.login.endpoint.host.eq_ignore_ascii_case(XEC_LOGIN) {
             config.transfer.host = XEC_DTN.into();
         }
         config.transfer.port = self.transfer.port.unwrap_or(config.transfer.port);
@@ -317,11 +308,46 @@ impl ShellProfilePatch {
 }
 
 impl Config {
+    /// Only an official login and its matching DTN identify a campus.
+    pub fn campus(&self) -> &'static str {
+        self.validate_campus().unwrap_or("custom")
+    }
+
+    // Login-side previews and DTN writes must address the same GPFS namespace.
+    fn validate_campus(&self) -> Result<&'static str, &'static str> {
+        let login = &self.login.endpoint.host;
+        let transfer = &self.transfer.host;
+        let mut login_campus = None;
+        let mut transfer_campus = None;
+        for (name, host, dtn) in [("SIP", SIP_LOGIN, SIP_DTN), ("XEC", XEC_LOGIN, XEC_DTN)] {
+            if login.eq_ignore_ascii_case(dtn) {
+                return Err("login.host points to a DTN. Use the campus login node instead");
+            }
+            if transfer.eq_ignore_ascii_case(host) {
+                return Err("transfer.host points to a login node. Use the campus DTN instead");
+            }
+            if login.eq_ignore_ascii_case(host) {
+                login_campus = Some(name);
+            }
+            if transfer.eq_ignore_ascii_case(dtn) {
+                transfer_campus = Some(name);
+            }
+        }
+        match (login_campus, transfer_campus) {
+            (Some(a), Some(b)) if a != b => {
+                Err("login.host and transfer.host must use the same campus (SIP or XEC)")
+            }
+            (Some(campus), Some(_)) => Ok(campus),
+            _ => Ok("custom"),
+        }
+    }
+
     fn validate(self) -> Result<Self, String> {
         validate_host(&self.login.endpoint.host).map_err(|e| format!("login host: {e}"))?;
         validate_port(self.login.endpoint.port).map_err(|e| format!("login port: {e}"))?;
         validate_host(&self.transfer.host).map_err(|e| format!("transfer host: {e}"))?;
         validate_port(self.transfer.port).map_err(|e| format!("transfer port: {e}"))?;
+        self.validate_campus()?;
         if let Some(proxy) = &self.proxy {
             if proxy.host.parse::<std::net::Ipv6Addr>().is_err() {
                 validate_host(&proxy.host).map_err(|e| format!("proxy host: {e}"))?;
@@ -453,11 +479,15 @@ mod tests {
         assert_eq!(config.login.endpoint.host, "login.example.invalid");
         assert_eq!(config.login.endpoint.port, 22);
         assert_eq!(config.login.idle_timeout, "15m");
+        assert_eq!(config.campus(), "custom");
     }
 
     #[test]
     fn campus_login_selects_its_own_storage_and_respects_custom_routes() {
-        for (login, dtn, other) in [(SIP_LOGIN, SIP_DTN, XEC_DTN), (XEC_LOGIN, XEC_DTN, SIP_DTN)] {
+        for (campus, login, dtn, other) in [
+            ("SIP", SIP_LOGIN, SIP_DTN, XEC_DTN),
+            ("XEC", XEC_LOGIN, XEC_DTN, SIP_DTN),
+        ] {
             let settings = format!(
                 "[login]\nhost='{}'\n[transfer]\nport=2222",
                 login.to_uppercase()
@@ -465,11 +495,40 @@ mod tests {
             let config = Config::parse(&settings).unwrap();
             assert_eq!(config.transfer.host, dtn);
             assert_eq!(config.transfer.port, 2222);
+            assert_eq!(config.campus(), campus);
+            let explicit =
+                Config::parse(&format!("{settings}\nhost='{}'", dtn.to_uppercase())).unwrap();
+            assert_eq!(explicit.campus(), campus);
             let mismatch = Config::parse(&format!("{settings}\nhost='{other}'")).unwrap_err();
             assert!(mismatch.contains("same campus"));
             let custom =
                 Config::parse(&format!("{settings}\nhost='transfer.example.org'")).unwrap();
             assert_eq!(custom.transfer.host, "transfer.example.org");
+            assert_eq!(custom.campus(), "custom");
+        }
+    }
+
+    #[test]
+    fn official_hosts_require_their_own_role_even_with_a_custom_peer() {
+        for (login, dtn) in [(SIP_LOGIN, SIP_DTN), (XEC_LOGIN, XEC_DTN)] {
+            let invalid_login = format!(
+                "[login]\nhost='{}'\n[transfer]\nhost='files.example.org'",
+                dtn.to_uppercase()
+            );
+            let error = Config::parse(&invalid_login).unwrap_err();
+            assert!(
+                error.contains("login.host") && error.contains("DTN"),
+                "{error}"
+            );
+            let invalid_transfer = format!(
+                "[login]\nhost='login.example.org'\n[transfer]\nhost='{}'",
+                login.to_uppercase()
+            );
+            let error = Config::parse(&invalid_transfer).unwrap_err();
+            assert!(
+                error.contains("transfer.host") && error.contains("login node"),
+                "{error}"
+            );
         }
     }
 
