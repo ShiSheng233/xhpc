@@ -35,7 +35,33 @@ xhpc jobs --history  # 查看历史作业
 xhpc status          # 查看连接状态
 ```
 
-默认只允许查询。按需在 `[permissions]` 下开启 `transfer`（文件传输）、`submit`（提交作业）、`control`（控制作业）或 `shell`（执行任意远程命令）。修改配置后运行 `xhpc daemon stop`，下次调用会自动加载新配置。
+默认只允许查询。按需在 `[permissions]` 下开启 `transfer`（文件传输）、`edit`（编辑）、`submit`（提交作业）、`control`（控制作业）、`tunnel`（端口转发）或 `shell`（执行任意远程命令）。修改配置后运行 `xhpc daemon stop`，下次调用会自动加载新配置。
+
+## 作业报告和通知
+
+```sh
+xhpc why 12345           # 排队原因、预计开始时间和排查建议
+xhpc usage 12345_2       # 单个数组任务的资源利用报告
+xhpc usage 12345_2 --json
+```
+
+看板的作业详情页也可点击「查看报告」。排队时展示 Slurm 原因、同一 QoS 下本人运行的作业数、相关依赖和分区信息。预计时间可能变化，分区的 GPU 配置不代表当前空闲数量。
+
+资源报告列出排队时长、CPU 效率、单任务内存峰值、时限使用率和分配的 GPU 卡时。CPU 效率在作业结束后计算。只有 Slurm 记录了 GPU 指标时才展示原始峰值。缺失数据用 `—` 表示。
+
+在 macOS 应用菜单栏点击铃铛，填写作业号（逗号或空格分隔，数组请写子任务号）或批次名。可另选传输完成、存储空间或文件数达到配额 90% 的提醒。点击 **Save** 并允许系统通知。订阅默认关闭，仅在本次应用运行期间有效。用 **Turn Off All** 停止订阅。
+
+## 访问计算节点上的服务
+
+在可信用户配置的 `[permissions]` 中开启 `query = true` 和 `tunnel = true`。先在自己的 Slurm 作业中启动有身份验证的服务，例如 Jupyter。登录节点必须允许 SSH 转发并能访问计算节点上的服务端口。仅绑定计算节点 `localhost` 的服务无法通过此方式访问。
+
+```sh
+xhpc tunnel 12345 --port 8888 --local-port 0
+xhpc tunnel list
+xhpc tunnel close TUNNEL_ID
+```
+
+用返回的 `local_address` 访问服务，保留服务自身的令牌或密码。省略 `--local-port` 时使用同号端口，`0` 表示自动选择。多节点作业须用 `--node` 选择已分配节点。隧道由后台服务管理，只监听 `127.0.0.1`。关闭隧道不会取消作业。
 
 ## 文件传输
 
@@ -60,9 +86,10 @@ xhpc transfer resume ID  # 续传
 
 ## 检查脚本和回收实验结果
 
-用 `--project` 显式指定项目文件。以下 `project.toml` 将上传代码和下载结果的规则分开。本地相对路径以项目文件所在目录为准。
+用 `--project` 显式指定项目文件。可选的 `campus` 填 `sip` 或 `xec`。如果登录节点和 DTN 无法确认为指定校区，命令会在连接前停止。请用 `--config` 选择匹配的用户配置。以下 `project.toml` 将上传代码和下载结果的规则分开。本地相对路径以项目文件所在目录为准。
 
 ```toml
+campus = "sip"
 cwd = "~/FYP/main"
 local = "."
 remote = "~/FYP/main"

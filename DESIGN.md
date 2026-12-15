@@ -62,7 +62,7 @@ xhpc status
 
 ### 当前 CLI 配置
 
-从用户配置目录的 `xhpc/config.toml` 读取覆盖项（macOS 为 `~/Library/Application Support/xhpc/config.toml`，Linux 默认为 `~/.config/xhpc/config.toml`，Windows 为 `%APPDATA%\xhpc\config.toml`），也可用 `--config FILE` 指定可信文件。`xhpc config` 显示合并后的配置。默认只有 `[permissions]` 中的 `query` 开启。可分别启用 `transfer`、`edit`、`submit`、`control` 和 `shell`。`shell` 允许执行任意远端命令。`scontrol` 只读入口为 `show`、`ping` 和 `version`。修改可信配置后用同一个 `--config` 路径执行 `daemon stop`，下次调用会使用新设置。
+从用户配置目录的 `xhpc/config.toml` 读取覆盖项（macOS 为 `~/Library/Application Support/xhpc/config.toml`，Linux 默认为 `~/.config/xhpc/config.toml`，Windows 为 `%APPDATA%\xhpc\config.toml`），也可用 `--config FILE` 指定可信文件。`xhpc config` 显示合并后的配置。默认只有 `[permissions]` 中的 `query` 开启。可分别启用 `transfer`、`edit`、`submit`、`control`、`tunnel` 和 `shell`。`shell` 允许执行任意远端命令。`scontrol` 只读入口为 `show`、`ping` 和 `version`。修改可信配置后用同一个 `--config` 路径执行 `daemon stop`，下次调用会使用新设置。
 
 默认使用本机用户名和 SSH Agent 或默认密钥，可在 `[auth]` 指定 `username` 和 `identity_file`。密码可从系统凭据库中服务名为 `xhpc`、账户为 `username` 的条目读取，需设置 `keyring = true`。也可将 `env_file` 设为含 `HPC_USERNAME`、`HPC_PASSWORD` 的可信文件。两种密码来源互斥。认证文件及可选的 `known_hosts` 均使用绝对路径。请事先通过可信渠道分别核验并保存登录节点和 DTN 的主机密钥。OpenSSH 跳过用户 SSH 配置，密码认证需要支持 `SSH_ASKPASS_REQUIRE=force`。内置 SSH 使用 OpenSSH 格式的主机公钥记录，支持散列主机名，使用加密身份密钥时请先加载到 Agent。
 
@@ -111,7 +111,7 @@ port = 1080
 - CLI 和 MCP 共用执行逻辑。CLI 支持交互终端和长等待，MCP 提供结构化调用和增量读取。
 - 本地 daemon 复用登录连接，持有打开的终端和已发起的传输，为托盘与网页提供状态。
 - 集群端沿用 SSH、Slurm、SFTP 和可用的 rsync。无需安装远端服务，不依赖 HPC Studio 的内部接口，不修改现有 `.slurm` 脚本。
-- 不做实验编排、自动选卡、失败重提、无人值守作业监控、终端复用器或批作业终端接管。
+- 不做实验编排、自动选卡、失败重提、终端复用器或批作业终端接管。仅在用户明确订阅后检查通知条件。
 
 ## 2. 连接与进程生命周期
 
@@ -122,6 +122,7 @@ port = 1080
 | 本地 daemon 和原生托盘 | 首次需要后台服务的 CLI / MCP 调用，或用户打开应用 | 用户从托盘退出或执行 `xhpc daemon stop`。空闲、断网和关闭网页都不触发退出 |
 | 登录 SSH | 首次登录节点操作或 `xhpc connect` | 空闲达到配置时长、显式断开或连接失效。下一次需要时重新连接 |
 | DTN 连接 | 上传、下载或同步任务实际开始，包括需要访问目标端的预览 | 本次任务完成、失败或取消后立即关闭。无待机连接，下次传输重新建立 |
+| 作业隧道 | `xhpc tunnel JOB_ID --port PORT` 启动独立的内置 SSH 连接，需 `query` 和 `tunnel` 权限 | `tunnel close ID`、退出 daemon、转发失败或无法确认原分配时关闭。每 15 秒复查本人运行中作业的节点列表与开始时间 |
 | Slurm 批作业 | `sbatch` 被调度器接受 | 由 Slurm 管理。关闭 CLI、SSH、网页或 daemon 均不取消已提交的批作业 |
 
 ### 登录 SSH 的空闲判定
@@ -168,6 +169,8 @@ time = "00:30:00"
 ```
 
 项目配置可以指定远端工作目录、同步路径及排除规则。FYP 默认工作目录为 `~/FYP/main/`，数据根目录为 `~/Datasets/MMSA-DATA/`。在远端解析 `~`，不把本机用户目录或固定的 GPFS 路径拼进去。项目不能自行更换凭据接收主机或提高权限。
+
+项目顶层可设 `campus = "sip"` 或 `campus = "xec"`。只接受匹配的官方登录节点和 DTN。未绑定时允许自定义主机。约束对所有显式加载此项目的 CLI 和 MCP 调用生效。
 
 通过 `--project FILE` 显式加载项目配置。`local` 相对项目文件解析，命令行路径相对调用目录解析。以下配置可放在本地项目根目录，使用 `xhpc --project project.toml sync --dry-run` 查看计划。
 
@@ -228,6 +231,9 @@ CLI 保留 `sinfo`、`squeue`、`sacct`、`scontrol`、`sbatch`、`scancel` 的�
 | `xhpc_results_pull` | 根据本地批次记录和项目 `[results]` 配置发起下载，返回每项的传输 ID 或错误 |
 | `xhpc_sbatch` | 原生参数数组加远端脚本路径或 stdin 脚本，返回作业号和调度器警告 |
 | `xhpc_jobs`、`xhpc_logs` | 当前队列、历史、依赖、排队原因、日志定位和增量读取 |
+| `xhpc_usage` | 按 `id` 读取 `sacct` 主记录及步骤，返回 CPU 效率、单任务内存峰值、排队时长、GPU 卡时和可用的 GPU 记账峰值 |
+| `xhpc_why` | 按 `id` 解释排队原因，附原始原因、预计开始时间、同 QoS 本人运行数、相关上游状态和分区信息 |
+| `xhpc_tunnel` | `open` 需 `job_id` 和 `port`，可指定 `node`、`local_port`。`list` 查看活动隧道，`close` 按隧道 `id` 关闭 |
 | `xhpc_scancel` | 显式取消指定作业，支持数组子任务 ID |
 
 ### 提交、等待和排错
@@ -269,7 +275,7 @@ FYP 上传范围限定为 `src/`、`scripts/` 和明确指定的 `.bark.conf`，
 
 ## 6. 托盘、网页与安全边界
 
-- macOS 原生菜单栏和 Windows 系统托盘随 daemon 出现，菜单只有 Login / DTN 连接状态、打开 Dashboard、退出。两条连接都断开时图标仍保留。
+- macOS 原生菜单栏和 Windows 系统托盘随 daemon 出现，可查看 Login / DTN 连接状态、打开 Dashboard 和退出。macOS 应用可通过铃铛订阅系统通知。每分钟检查订阅的作业或批次，每 15 分钟检查已订阅的配额，每 10 秒检查已订阅的本地传输。首次读取的历史作业和已完成传输不触发通知。关闭应用后订阅失效。
 - Dashboard 仅监听本机回环地址，校验本地访问凭据和请求来源。展示作业、历史、排队原因、批次和依赖、日志、资源、目录、传输和连接状态。普通上传和下载需本机确认。单独授权编辑后，网页可读取全文并提交修改，无权选择本机路径。网页不提供命令执行、作业提交、取消或终端输入。日志按不可信文本转义。
 - 本地 IPC 仅限当前系统用户。按可信配置分别授予查询、传输、提交、作业控制和任意 Shell 权限。只读配置不能通过 `exec`、PTY 或原生命令透传绕过限制。
 - 优先支持 SSH Agent、密钥和系统凭据库，兼容从受信任的本地 `.env` 读取 `HPC_USERNAME` 和 `HPC_PASSWORD`。分别校验登录节点和 DTN 主机密钥。认证失败不反复尝试，密码不进入参数、MCP 请求、日志和持久化记录。
