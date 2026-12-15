@@ -1,8 +1,9 @@
 import { createContext, useContext, type CSSProperties, type ReactNode } from 'react'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Inbox } from 'lucide-react'
+import { ExternalLink, Inbox } from 'lucide-react'
 
 export const Language = createContext<'zh' | 'en'>('zh')
 export function useText() {
@@ -14,6 +15,17 @@ export const fileLimitMessage = [
   '文件超过 32 MiB，请使用 CLI 或 MCP。',
   'File exceeds 32 MiB. Use the CLI or MCP.',
 ] as const
+
+export function SchoolLink({ path, children }: { path: string; children: ReactNode }) {
+  return (
+    <Button asChild variant="outline" size="sm">
+      <a href={`https://hpc.xjtlu.edu.cn/${path}`} target="_blank" rel="noopener noreferrer">
+        {children}
+        <ExternalLink aria-hidden="true" />
+      </a>
+    </Button>
+  )
+}
 
 export function Section({
   title,

@@ -331,7 +331,9 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
             jobs={data?.view === query.view ? data.value : undefined}
           />
         )}
-        {data?.view === 'job' && <JobDetails job={data.value[0]} go={go} section={page.section} />}
+        {data?.view === 'job' && (
+          <JobDetails job={data.value[0]} campus={cluster?.campus} go={go} section={page.section} />
+        )}
         {query.view === 'logs' && (
           <Logs
             stream={query.stream}

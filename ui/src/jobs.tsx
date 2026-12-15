@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { TableCell, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { fileLimitMessage, Grid, Section, stateInfo, Status, useText } from './common'
+import { fileLimitMessage, Grid, SchoolLink, Section, stateInfo, Status, useText } from './common'
 import type { Job, LogChunk, Navigate, Page, Section as Nav, Stream } from './api'
 import type { DependencyGraph, DependencyProps } from './dependencies'
 import { JobReport } from './report'
@@ -387,10 +387,17 @@ export function Jobs({
   )
 }
 
-export function JobDetails({ job, go, section }: { job?: Job; go: Navigate; section: Nav }) {
+export function JobDetails({ job, campus, go, section }: {
+  job?: Job
+  campus?: string
+  go: Navigate
+  section: Nav
+}) {
   const t = useText()
   if (!job) return <p>{t('找不到此作业，请核对作业号。', 'Job not found. Check the job ID.')}</p>
   const details = job.details
+  const schoolJob = (campus === 'SIP' || campus === 'XEC') && !job.array_tasks?.length
+  const jobId = encodeURIComponent(job.id)
   const streams = { stdout: t('标准输出', 'Standard output'), stderr: t('标准错误', 'Standard error') }
   const fields = [
     [t('分区', 'Partition'), job.partition],
@@ -421,7 +428,17 @@ export function JobDetails({ job, go, section }: { job?: Job; go: Navigate; sect
             {job.group}
           </Button>
         )}
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap gap-2">
+          {schoolJob && job.state !== 'PENDING' && (
+            <SchoolLink path={`Prometheus-${campus}/getJobUrl?id=${jobId}`}>
+              {t('作业监控', 'Job metrics')} · Grafana
+            </SchoolLink>
+          )}
+          {schoolJob && (
+            <SchoolLink path={`Prometheus-${campus}/getJobInfo?id=${jobId}`}>
+              {t('脚本与调度信息', 'Script and job info')}
+            </SchoolLink>
+          )}
           {(['stdout', 'stderr'] as const).map((stream) => (
             <Button
               key={stream}

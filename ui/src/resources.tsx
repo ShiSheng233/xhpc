@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input'
 import { TableCell, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Section, Grid, useText } from './common'
+import { Section, Grid, SchoolLink, useText } from './common'
 import type { Resources, ResourceKind, ResourceRow } from './api'
 
 function cell(row: ResourceRow, key: string, defaultLabel: string) {
@@ -98,14 +98,19 @@ export function ResourcesPanel({
             ))}
           </TabsList>
         </Tabs>
-        <Input
-          className="sm:max-w-60"
-          type="search"
-          value={search}
-          placeholder={t('筛选资源表格', 'Filter resources')}
-          aria-label={t('筛选资源表格', 'Filter resources')}
-          onChange={(event) => setSearch(event.target.value)}
-        />
+        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
+          <Input
+            className="sm:w-52"
+            type="search"
+            value={search}
+            placeholder={t('筛选资源表格', 'Filter resources')}
+            aria-label={t('筛选资源表格', 'Filter resources')}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <SchoolLink path="grafana/d/fb5fb1b6-1c62-4edd-a62a-f90aea0f940f/for-hpc-ai-agent?orgId=1">
+            {t('公共资源监控', 'Public resources')} · Grafana
+          </SchoolLink>
+        </div>
       </div>
       {value && !tables.length && (
         <p className="text-muted-foreground">{t('暂无资源记录', 'No resource records')}</p>
