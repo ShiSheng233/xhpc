@@ -171,6 +171,7 @@ impl Service {
             Request::Transfer(input) => self.transfers.start(input).await,
             Request::Transfers(input) => self.transfers.manage(input).await,
             Request::Files(input) => self.queries.files(input, max_file_bytes).await,
+            Request::Edit(input) => self.transfers.edit(input).await,
             Request::Jobs(input) => self.queries.jobs(input, max_file_bytes).await,
             Request::Logs(input) => self.queries.logs(input, max_file_bytes).await,
             Request::Resources(input) => self.queries.resources(input).await,
@@ -190,6 +191,9 @@ pub fn authorize(config: &Config, request: &Request) -> Result<(), String> {
         | Request::ShellRead(_)
         | Request::ShellWrite(_)
         | Request::ShellClose(_) => (p.shell, "shell"),
+        Request::Edit(_) if !p.query => (false, "query"),
+        Request::Edit(_) if !p.transfer => (false, "transfer"),
+        Request::Edit(_) => (p.edit, "edit"),
         Request::Transfer(_)
         | Request::Transfers(Transfers {
             action: TransferAction::Cancel | TransferAction::Resume,

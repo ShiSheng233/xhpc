@@ -197,6 +197,21 @@ pub fn preview_allowed(path: &str) -> bool {
         .any(|part| secret(part) || credential(&part.to_ascii_lowercase()) || part == ".bark.conf")
 }
 
+pub fn edit_allowed(path: &str) -> bool {
+    (path.starts_with('/') || path.starts_with("~/"))
+        && !path.ends_with('/')
+        && !path.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        && path
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .all(|p| name(p).is_ok())
+        && preview_allowed(path)
+        && within_fyp(path, false, false)
+        && (fyp_suffix(path).is_none() || !parts(path).any(blocked))
+}
+
 fn parts(path: &str) -> impl Iterator<Item = &str> {
     path.split(['/', '\\'])
         .filter(|part| !matches!(*part, "" | "."))

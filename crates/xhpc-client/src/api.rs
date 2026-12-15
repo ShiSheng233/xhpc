@@ -96,6 +96,27 @@ pub struct Transfers {
     pub id: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Edit {
+    Open {
+        path: String,
+    },
+    Save {
+        path: String,
+        version: String,
+        text: String,
+    },
+}
+
+impl Edit {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Open { path } | Self::Save { path, .. } => path,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FileAction {
@@ -173,6 +194,7 @@ pub enum Request {
     Transfer(Transfer),
     Transfers(Transfers),
     Files(Files),
+    Edit(Edit),
     Jobs(Jobs),
     Logs(Logs),
     Resources(ResourceQuery),

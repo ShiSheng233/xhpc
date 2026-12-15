@@ -112,6 +112,8 @@ pub enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Edit a remote UTF-8 file with $VISUAL or $EDITOR. Use a waiting editor such as `code --wait`.
+    Edit { path: String },
     /// Upload LOCAL to REMOTE on the DTN.
     Push(CopyArgs),
     /// Download REMOTE to LOCAL from the DTN.

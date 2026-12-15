@@ -101,6 +101,7 @@ fn submit_preserves_native_options_and_project_directory() {
 fn restricted_actions_fail_before_starting_ssh() {
     for args in [
         &["exec", "id"][..],
+        &["edit", "~/example.sh"],
         &["sbatch", "example.sh"],
         &["scancel", "101_2"],
         &["scontrol", "update", "JobID=1"],

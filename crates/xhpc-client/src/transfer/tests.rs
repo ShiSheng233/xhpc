@@ -311,6 +311,9 @@ impl server::Handler for Fixture {
             attrs: FileAttributes::from(&metadata),
         })
     }
+    async fn fstat(&mut self, id: u32, _: SftpHandle) -> Result<Attrs, StatusCode> {
+        self.lstat(id, "/lab/note.txt".into()).await
+    }
     async fn open(
         &mut self,
         id: u32,
@@ -353,6 +356,83 @@ impl server::Handler for Fixture {
             language_tag: String::new(),
         })
     }
+}
+
+#[test]
+fn editable_paths_must_pass_preview_and_upload_restrictions() {
+    assert!(edit_allowed("~/FYP/main/scripts/作业 1.sh"));
+    assert!(edit_allowed("/scratch/project/a.py"));
+    for path in [
+        "relative",
+        "~/../etc/hosts",
+        "~/./file",
+        "~/notes/",
+        "~/x\\name",
+        "~/x\nname",
+        "~/.env",
+        "~/.ssh/config",
+        "~/id_rsa",
+        "~/FYP/main/.bark.conf",
+        "~/FYP/main/outputs/out.txt",
+        "~/FYP/main/src/.cache/cache.txt",
+    ] {
+        assert!(!edit_allowed(path), "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_opens_full_file_and_detects_same_size_changes_and_binary_tails() {
+    use crate::api::Edit;
+    let root = tempdir().unwrap();
+    let file = root.path().join("note.txt");
+    let manager = Transfers::new(config(), &root.path().join("state"), None).unwrap();
+    let (client, server) = tokio::io::duplex(8192);
+    server::run(server, Fixture(root.path().into())).await;
+    let session = SftpSession::new(client).await.unwrap();
+    let open = || async {
+        let id = Uuid::new_v4();
+        manager
+            .0
+            .registry
+            .lock()
+            .unwrap()
+            .edits
+            .insert(id, edit::Active::default());
+        let result = manager
+            .0
+            .edit_file(
+                id,
+                &session,
+                Edit::Open {
+                    path: "~/note.txt".into(),
+                },
+            )
+            .await;
+        manager.0.registry.lock().unwrap().edits.remove(&id);
+        result
+    };
+    let mut text = "a".repeat(65536);
+    text.push_str("原文\r\n");
+    fs::write(&file, &text).unwrap();
+    let doc = open().await.unwrap();
+    assert_eq!(doc["path"], "/lab/note.txt");
+    assert_eq!(doc["text"], text);
+    fs::write(&file, text.replace("原文", "更新")).unwrap();
+    assert_ne!(doc["version"], open().await.unwrap()["version"]);
+    text.push('\0');
+    fs::write(&file, &text).unwrap();
+    assert!(open().await.unwrap_err().contains("UTF-8"));
+    fs::write(&file, [0xff]).unwrap();
+    assert!(open().await.unwrap_err().contains("UTF-8"));
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(EDIT_LIMIT + 1)
+        .unwrap();
+    assert_eq!(open().await.unwrap_err(), EDIT_TOO_LARGE);
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("other", &file).unwrap();
+    assert!(open().await.unwrap_err().contains("regular file"));
 }
 
 #[tokio::test]

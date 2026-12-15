@@ -1,6 +1,7 @@
 mod cli;
 mod console;
 mod dashboard;
+mod editor;
 mod ipc;
 mod mcp;
 mod service;
@@ -481,6 +482,7 @@ async fn execute(cli: Cli) -> Result<i32, String> {
             offset,
             limit,
         }),
+        Command::Edit { path } => return editor::edit(&client, path).await,
         Command::Push(args) => return transfer(&client, args, Direction::Push, dry).await,
         Command::Pull(args) => return transfer(&client, args, Direction::Pull, dry).await,
         Command::Sync(args) => return transfer(&client, args, Direction::Sync, dry).await,

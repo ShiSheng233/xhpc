@@ -1,10 +1,12 @@
 //! One background worker and one independent DTN session per active transfer.
+mod edit;
 mod files;
 mod policy;
 mod rsync;
 mod sftp;
 
-pub use policy::preview_allowed;
+pub use edit::{EDIT_LIMIT, EDIT_TOO_LARGE};
+pub use policy::{edit_allowed, preview_allowed};
 
 use crate::api::{Transfer, TransferAction, Transfers as Request};
 use crate::native::Connection;
@@ -237,6 +239,7 @@ impl<'a> Meter<'a> {
 #[derive(Default)]
 struct Registry {
     jobs: BTreeMap<String, Arc<Job>>,
+    edits: BTreeMap<Uuid, edit::Active>,
     closing: bool,
 }
 
@@ -312,25 +315,23 @@ impl Transfers {
     }
 
     pub fn active(&self) -> usize {
-        self.0
-            .registry
-            .lock()
-            .unwrap()
-            .jobs
-            .values()
-            .filter(|job| !job.finished.is_cancelled())
-            .count()
+        let registry = self.0.registry.lock().unwrap();
+        registry.edits.len()
+            + registry
+                .jobs
+                .values()
+                .filter(|job| !job.finished.is_cancelled())
+                .count()
     }
 
     pub fn connected(&self) -> usize {
-        self.0
-            .registry
-            .lock()
-            .unwrap()
-            .jobs
-            .values()
-            .filter(|job| job.connected.load(Ordering::Relaxed))
-            .count()
+        let registry = self.0.registry.lock().unwrap();
+        registry.edits.values().filter(|e| e.connected).count()
+            + registry
+                .jobs
+                .values()
+                .filter(|job| job.connected.load(Ordering::Relaxed))
+                .count()
     }
 
     fn allowed(&self) -> Result<()> {
@@ -421,15 +422,21 @@ impl Transfers {
     }
 
     pub async fn shutdown(&self) {
-        let jobs = {
+        let (jobs, edits) = {
             let mut registry = self.0.registry.lock().unwrap();
             registry.closing = true;
-            registry
+            let jobs = registry
                 .jobs
                 .values()
                 .filter(|job| !job.finished.is_cancelled())
                 .cloned()
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let edits = registry
+                .edits
+                .values()
+                .map(|edit| edit.finished.clone())
+                .collect::<Vec<_>>();
+            (jobs, edits)
         };
         for job in &jobs {
             job.cancel.cancel();
@@ -437,19 +444,52 @@ impl Transfers {
         for job in jobs {
             job.finished.cancelled().await;
         }
+        for finished in edits {
+            finished.cancelled().await;
+        }
     }
+}
+
+impl Registry {
+    fn check_paths(&self, source: &Location, target: &Location) -> Result<()> {
+        for edit in self.edits.values() {
+            if let Some(path) = &edit.path
+                && (path.overlaps(source) || path.overlaps(target))
+            {
+                return Err("paths overlap an active file edit".into());
+            }
+        }
+        for other in self.jobs.values() {
+            if let Some((src, dst)) = &*other.paths.lock().unwrap()
+                && (dst.overlaps(source) || dst.overlaps(target) || src.overlaps(target))
+            {
+                return Err(format!("paths overlap active transfer {}", other.id));
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn open_sftp(conn: &Connection) -> Result<SftpSession> {
+    let channel = conn.channel().await?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(message)?;
+    // Keep up to 2 MiB of 32 KiB writes in flight on high-latency links.
+    let options = russh_sftp::client::Config {
+        max_concurrent_writes: 64,
+        ..Default::default()
+    };
+    SftpSession::new_with_config(channel.into_stream(), options)
+        .await
+        .map_err(message)
 }
 
 impl Inner {
     fn reserve(&self, job: &Job, source: Location, target: Location) -> Result<()> {
         let registry = self.registry.lock().unwrap();
-        for other in registry.jobs.values() {
-            if let Some((src, dst)) = &*other.paths.lock().unwrap()
-                && (dst.overlaps(&source) || dst.overlaps(&target) || src.overlaps(&target))
-            {
-                return Err(format!("paths overlap active transfer {}", other.id));
-            }
-        }
+        registry.check_paths(&source, &target)?;
         *job.paths.lock().unwrap() = Some((source, target));
         Ok(())
     }
@@ -509,9 +549,7 @@ impl Inner {
             biased;
             _ = job.cancel.cancelled() => Ok(None),
             result = async {
-                let channel = conn.channel().await?;
-                channel.request_subsystem(true, "sftp").await.map_err(message)?;
-                let session = SftpSession::new(channel.into_stream()).await.map_err(message)?;
+                let session = open_sftp(&conn).await?;
                 let result = self.prepare(job, &session, filters).await;
                 let _ = session.close().await;
                 result

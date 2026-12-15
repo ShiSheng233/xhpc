@@ -99,6 +99,7 @@ pub struct Auth {
 pub struct Permissions {
     pub query: bool,
     pub transfer: bool,
+    pub edit: bool,
     pub submit: bool,
     pub control: bool,
     pub shell: bool,
@@ -109,10 +110,17 @@ impl Default for Permissions {
         Self {
             query: true,
             transfer: false,
+            edit: false,
             submit: false,
             control: false,
             shell: false,
         }
+    }
+}
+
+impl Permissions {
+    pub fn can_edit(&self) -> bool {
+        self.query && self.transfer && self.edit
     }
 }
 
