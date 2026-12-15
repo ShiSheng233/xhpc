@@ -1,12 +1,9 @@
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+#[cfg(feature = "dashboard")]
+use std::sync::OnceLock;
+#[cfg(native_tray)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use xhpc_client::{
     Login, Native, Plan, api::*, queries::Queries, terminal::Terminals,
@@ -14,6 +11,7 @@ use xhpc_client::{
 };
 use xhpc_config::Config;
 
+#[cfg(native_tray)]
 pub struct TransferPrompt {
     pub remote: String,
     pub save_as: Option<String>,
@@ -23,11 +21,14 @@ pub struct TransferPrompt {
 
 pub struct Service {
     login: Arc<Login>,
+    #[cfg(native_tray)]
     connected: AtomicBool,
     sessions: Terminals,
     transfers: TransferManager,
     queries: Queries,
+    #[cfg(feature = "dashboard")]
     pub url: OnceLock<String>,
+    #[cfg(native_tray)]
     pub picker: OnceLock<tokio::sync::mpsc::Sender<TransferPrompt>>,
     pub cancel: CancellationToken,
     pub stopped: CancellationToken,
@@ -44,9 +45,12 @@ impl Service {
             queries: Queries::new(login.clone(), dir)?,
             sessions: Terminals::new(login.clone()),
             transfers: TransferManager::new(config, dir, config_path)?,
+            #[cfg(native_tray)]
             connected: AtomicBool::new(false),
             login,
+            #[cfg(feature = "dashboard")]
             url: OnceLock::new(),
+            #[cfg(native_tray)]
             picker: OnceLock::new(),
             cancel: CancellationToken::new(),
             stopped: CancellationToken::new(),
@@ -58,6 +62,7 @@ impl Service {
                     _=monitor.cancel.cancelled()=>break,
                     _=tokio::time::sleep(Duration::from_secs(1))=>{
                         let _=monitor.login.disconnect(true).await;
+                        #[cfg(native_tray)]
                         monitor.connected.store(monitor.login.connected().await,Ordering::Relaxed);
                     }
                 }
@@ -65,12 +70,19 @@ impl Service {
         });
         Ok(service)
     }
+    #[cfg(native_tray)]
     pub fn transfer_host(&self) -> Option<&str> {
         let config = self.login.config();
         (config.permissions.query && config.permissions.transfer && self.picker.get().is_some())
             .then_some(config.transfer.host.as_str())
     }
 
+    #[cfg(feature = "dashboard")]
+    pub fn can_edit(&self) -> bool {
+        self.login.config().permissions.can_edit()
+    }
+
+    #[cfg(native_tray)]
     pub fn state(&self) -> (bool, usize, usize) {
         (
             self.connected.load(Ordering::Relaxed),
@@ -100,6 +112,7 @@ impl Service {
         match request {
             Request::Status => {
                 let connected = self.login.connected().await;
+                #[cfg(native_tray)]
                 self.connected.store(connected, Ordering::Relaxed);
                 Ok(
                     json!({"daemon":true,"pid":std::process::id(),"login":connected,"dtn":self.transfers.connected(),"operations":self.login.operations(),"shells":self.sessions.list(),"transfers":self.transfers.list()}),
@@ -107,11 +120,13 @@ impl Service {
             }
             Request::Connect => {
                 self.login.connect().await?;
+                #[cfg(native_tray)]
                 self.connected.store(true, Ordering::Relaxed);
                 Ok(json!({"login":true}))
             }
             Request::Disconnect => {
                 self.login.disconnect(false).await?;
+                #[cfg(native_tray)]
                 self.connected.store(false, Ordering::Relaxed);
                 Ok(json!({"login":false}))
             }
@@ -125,6 +140,9 @@ impl Service {
                 }
                 Ok(json!({"stopping":true}))
             }
+            #[cfg(not(feature = "dashboard"))]
+            Request::Dashboard => Err("this daemon was built without the dashboard".into()),
+            #[cfg(feature = "dashboard")]
             Request::Dashboard => Ok(json!({"url":self.url.get().ok_or("dashboard is starting")?})),
             Request::Exec(args) => {
                 let plan = Plan::exec(

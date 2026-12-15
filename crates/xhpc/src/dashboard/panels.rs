@@ -85,8 +85,7 @@ impl View {
                 limit: Some(100),
             }),
             Self::Preview { path, offset } => {
-                if !super::transfer::valid_directory(&path)
-                    || !xhpc_client::transfer::preview_allowed(&path)
+                if !super::valid_directory(&path) || !xhpc_client::transfer::preview_allowed(&path)
                 {
                     return Err("Cannot preview a protected or invalid path".into());
                 }
@@ -103,6 +102,13 @@ impl View {
             }),
         };
         let details = matches!(&request, Request::Jobs(jobs) if jobs.details);
+        let preview = matches!(
+            &request,
+            Request::Files(Files {
+                action: FileAction::Read,
+                ..
+            })
+        );
         let files = matches!(
             &request,
             Request::Files(Files {
@@ -113,8 +119,19 @@ impl View {
         let mut data = service
             .call_with_read_limit(request, Some(super::WEB_FILE_LIMIT))
             .await?;
+        if preview {
+            use xhpc_client::transfer::{EDIT_LIMIT, edit_allowed};
+            data["editable"] = (service.can_edit()
+                && data["binary"] != true
+                && data["size"].as_u64().is_some_and(|n| n <= EDIT_LIMIT)
+                && data["path"].as_str().is_some_and(edit_allowed))
+            .into();
+        }
         if files {
-            data["transfer_host"] = serde_json::json!(service.transfer_host());
+            #[cfg(native_tray)]
+            {
+                data["transfer_host"] = serde_json::json!(service.transfer_host());
+            }
             data["max_file_bytes"] = super::WEB_FILE_LIMIT.into();
         }
         if details && let Some(rows) = data.as_array_mut() {

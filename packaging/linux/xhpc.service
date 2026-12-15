@@ -1,0 +1,12 @@
+[Unit]
+Description=XHPC background service
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/xhpc daemon run
+Restart=on-failure
+KillMode=mixed
+UMask=0077
+
+[Install]
+WantedBy=default.target

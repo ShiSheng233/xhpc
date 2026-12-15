@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tokio::sync::oneshot;
 use xhpc_client::api::{Direction, FileAction, Files, Request, Transfer};
 
-use super::{Dashboard, WEB_FILE_LIMIT, authorized};
+use super::{Dashboard, WEB_FILE_LIMIT, authorized, safe_text, valid_directory};
 use crate::service::TransferPrompt;
 
 // The browser names only the remote side. The tray owns both local paths.
@@ -26,19 +26,6 @@ pub(super) enum Intent {
         name: String,
         chinese: bool,
     },
-}
-
-fn safe_text(path: &str) -> bool {
-    !path.chars().any(|c| {
-        c.is_control()
-            || matches!(c, '\\' | '\u{fffd}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    })
-}
-
-pub(super) fn valid_directory(path: &str) -> bool {
-    (path.starts_with('/') || path == "~" || path.starts_with("~/"))
-        && !path.split('/').any(|part| matches!(part, "." | ".."))
-        && safe_text(path)
 }
 
 fn valid_name(name: &str) -> bool {

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["tray"]
+tray = ["dashboard", "dep:tray-icon", "dep:tao", "dep:rfd"]
+dashboard = ["dep:axum", "dep:open"]
+
 [dependencies]
 clap.workspace = true
 serde_json.workspace = true
@@ -22,8 +27,8 @@ interprocess.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
 rmcp.workspace = true
-axum.workspace = true
-open.workspace = true
+axum = { workspace = true, optional = true }
+open = { workspace = true, optional = true }
 dirs.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -35,9 +40,9 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 widestring.workspace = true
-tray-icon.workspace = true
-tao.workspace = true
-rfd.workspace = true
+tray-icon = { workspace = true, optional = true }
+tao = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
 
 [lints]
 workspace = true

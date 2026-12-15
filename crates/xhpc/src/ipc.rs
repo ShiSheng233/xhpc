@@ -304,11 +304,14 @@ impl Client {
         let state = self.dir.join(&hex::encode(Sha256::digest(identity))[..24]);
         private_dir(&state)?;
         let service = Service::new(self.config.clone(), &state, self.file.as_deref())?;
-        let url = crate::dashboard::start(service.clone(), service.cancel.clone()).await?;
-        service
-            .url
-            .set(url)
-            .map_err(|_| "dashboard already running")?;
+        #[cfg(feature = "dashboard")]
+        {
+            let url = crate::dashboard::start(service.clone(), service.cancel.clone()).await?;
+            service
+                .url
+                .set(url)
+                .map_err(|_| "dashboard already running")?;
+        }
         let listener = listen(&self.dir).map_err(|e| format!("cannot bind IPC: {e}"))?;
         let fingerprint = self.fingerprint.clone();
         let server = service.clone();

@@ -1,7 +1,14 @@
 use std::{env, path::Path, process::Command};
 
 fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(native_tray)");
+    let target = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let tray = cfg!(feature = "tray") && matches!(target.as_str(), "macos" | "windows");
+    if tray {
+        println!("cargo:rustc-cfg=native_tray");
+    }
+    if tray && target == "macos" {
         let source = "src/tray/Tray.swift";
         println!("cargo:rerun-if-changed={source}");
         assert_eq!(
@@ -24,6 +31,9 @@ fn main() {
             .status()
             .expect("building the macOS tray requires Xcode Command Line Tools");
         assert!(status.success(), "Swift tray build failed");
+    }
+    if !cfg!(feature = "dashboard") {
+        return;
     }
     let ui = Path::new("../../ui");
     for input in [

@@ -1,6 +1,7 @@
 //! The browser receives a capability in a fragment and keeps it in memory.
 //! Neither the shell nor its assets contain any service data.
 mod panels;
+#[cfg(native_tray)]
 mod transfer;
 
 const WEB_FILE_LIMIT: u64 = 32 * 1024 * 1024;
@@ -13,11 +14,15 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use xhpc_client::{
+    api::Edit,
+    transfer::{EDIT_LIMIT, EDIT_TOO_LARGE},
+};
 
 use crate::service::Service;
 
@@ -25,7 +30,21 @@ struct Dashboard {
     service: Arc<Service>,
     bearer: String,
     cancel: CancellationToken,
+    #[cfg(native_tray)]
     picking: tokio::sync::Mutex<()>,
+}
+
+fn safe_text(path: &str) -> bool {
+    !path.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\\' | '\u{fffd}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+fn valid_directory(path: &str) -> bool {
+    (path.starts_with('/') || path == "~" || path.starts_with("~/"))
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+        && safe_text(path)
 }
 
 #[derive(Clone)]
@@ -62,7 +81,7 @@ async fn protect(State(address): State<Arc<Address>>, request: Request, next: Ne
     let mut response = if uri.query().is_none()
         && address.allows(
             request.headers(),
-            matches!(uri.path(), "/view" | "/transfer"),
+            matches!(uri.path(), "/view" | "/transfer" | "/edit"),
         )
         && uri.authority().is_none_or(|a| a.as_str() == address.host)
     {
@@ -71,14 +90,6 @@ async fn protect(State(address): State<Arc<Address>>, request: Request, next: Ne
         StatusCode::FORBIDDEN.into_response()
     };
     for (name, value) in [
-        (
-            "content-security-policy",
-            concat!(
-                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; ",
-                "form-action 'none'; connect-src 'self'; script-src 'self'; ",
-                "style-src 'self'; img-src 'self' data:"
-            ),
-        ),
         ("cache-control", "no-store"),
         ("referrer-policy", "no-referrer"),
         ("cross-origin-opener-policy", "same-origin"),
@@ -91,6 +102,23 @@ async fn protect(State(address): State<Arc<Address>>, request: Request, next: Ne
             .insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+async fn index() -> Response {
+    // CodeMirror installs its theme as a style element. Allow generated styles
+    // for this document without relaxing the script policy.
+    let nonce = Uuid::new_v4().simple();
+    let html = include_str!(concat!(env!("OUT_DIR"), "/dashboard/index.html")).replacen(
+        "<head>",
+        &format!("<head><meta name=\"csp-nonce\" content=\"{nonce}\">"),
+        1,
+    );
+    let policy = format!(
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; \
+         form-action 'none'; connect-src 'self'; script-src 'self'; \
+         style-src 'self' 'nonce-{nonce}'; img-src 'self' data:"
+    );
+    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(html)).into_response()
 }
 
 fn authorized(app: &Dashboard, headers: &HeaderMap) -> bool {
@@ -120,6 +148,27 @@ async fn view(State(app): State<Arc<Dashboard>>, headers: HeaderMap) -> Response
     }
 }
 
+async fn edit(State(app): State<Arc<Dashboard>>, headers: HeaderMap, body: Request) -> Response {
+    if !authorized(&app, &headers) || !app.service.can_edit() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    use axum::extract::FromRequest;
+    let input = match Json::<Edit>::from_request(body, &()).await {
+        Ok(Json(input)) => input,
+        Err(error) => return error.into_response(),
+    };
+    match app
+        .service
+        .call(xhpc_client::api::Request::Edit(input))
+        .await
+    {
+        Ok(data) => Json(data).into_response(),
+        Err(error) if error.starts_with("edit conflict:") => StatusCode::CONFLICT.into_response(),
+        Err(error) if error == EDIT_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(error) => (StatusCode::BAD_GATEWAY, error).into_response(),
+    }
+}
+
 fn serve(listener: TcpListener, address: Arc<Address>, state: Arc<Dashboard>) {
     let cancel = state.cancel.clone();
     macro_rules! asset {
@@ -128,14 +177,25 @@ fn serve(listener: TcpListener, address: Arc<Address>, state: Arc<Dashboard>) {
         };
     }
     let mut app = Router::new()
-        .route("/", get(|| async { Html(asset!("index.html")) }))
-        .route("/view", get(view))
+        .route("/", get(index))
         .route(
+            "/edit",
+            // A JSON-escaped byte may occupy six characters (e.g. \u0001).
+            axum::routing::post(edit).layer(axum::extract::DefaultBodyLimit::max(
+                6 * EDIT_LIMIT as usize + 32 * 1024,
+            )),
+        )
+        .route("/view", get(view));
+    #[cfg(native_tray)]
+    {
+        app = app.route(
             "/transfer",
-            post(transfer::start).layer(axum::extract::DefaultBodyLimit::max(8192)),
+            axum::routing::post(transfer::start).layer(axum::extract::DefaultBodyLimit::max(8192)),
         );
+    }
     for (path, mime, asset) in [
         ("/app.js", "text/javascript", asset!("app.js")),
+        ("/editor.js", "text/javascript", asset!("editor.js")),
         ("/app.css", "text/css", asset!("app.css")),
         (
             "/licenses",
@@ -176,6 +236,7 @@ pub async fn start(service: Arc<Service>, cancel: CancellationToken) -> Result<S
         service,
         bearer: format!("Bearer {capability}"),
         cancel,
+        #[cfg(native_tray)]
         picking: tokio::sync::Mutex::new(()),
     };
     serve(

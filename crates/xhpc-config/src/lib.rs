@@ -340,6 +340,9 @@ impl Config {
                 "keyring authentication requires auth.username and no auth.env_file".into(),
             );
         }
+        if cfg!(target_os = "linux") && self.auth.keyring {
+            return Err("Linux authentication requires SSH keys, an agent or auth.env_file".into());
+        }
         for (field, path) in [
             ("env_file", &self.auth.env_file),
             ("identity_file", &self.auth.identity_file),

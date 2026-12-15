@@ -29,6 +29,7 @@ pub enum Command {
     },
     /// Serve MCP tools over standard input and output.
     Mcp,
+    #[cfg(feature = "dashboard")]
     /// Open the private local dashboard.
     Dashboard {
         #[arg(long)]
@@ -155,11 +156,12 @@ pub enum Command {
 pub enum Daemon {
     Start,
     Status,
-    /// Run in the foreground, with a native tray unless --headless is used.
+    /// Run the daemon in the foreground.
     Run {
-        #[arg(long)]
+        /// Suppress the native tray in desktop builds.
+        #[arg(long, hide = !cfg!(native_tray))]
         headless: bool,
-        #[cfg(target_os = "macos")]
+        #[cfg(all(native_tray, target_os = "macos"))]
         #[arg(long, hide = true, conflicts_with = "headless")]
         tray_stdio: bool,
     },

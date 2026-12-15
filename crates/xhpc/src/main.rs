@@ -1,11 +1,12 @@
 mod cli;
 mod console;
+#[cfg(feature = "dashboard")]
 mod dashboard;
 mod editor;
 mod ipc;
 mod mcp;
 mod service;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(native_tray)]
 #[cfg_attr(target_os = "macos", path = "tray/macos.rs")]
 mod tray;
 
@@ -214,17 +215,26 @@ async fn transfer(
 async fn daemon(
     client: Client,
     headless: bool,
-    #[cfg(target_os = "macos")] tray_stdio: bool,
+    #[cfg(all(native_tray, target_os = "macos"))] tray_stdio: bool,
 ) -> Result<i32, String> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| format!("cannot listen for SIGTERM: {e}"))?;
     let service = client.serve().await?;
     let cancel = service.cancel.clone();
     let signal = cancel.clone();
     tokio::spawn(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = terminate.recv() => signal.cancel(),
+            Ok(()) = tokio::signal::ctrl_c() => signal.cancel(),
+        }
+        #[cfg(windows)]
         if tokio::signal::ctrl_c().await.is_ok() {
             signal.cancel();
         }
     });
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(native_tray)]
     let result = if !headless {
         let state = service.clone();
         let (picker, requests) = tokio::sync::mpsc::channel(1);
@@ -246,7 +256,7 @@ async fn daemon(
         cancel.cancelled().await;
         Ok(())
     };
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(native_tray))]
     let result: Result<(), String> = {
         let _ = headless;
         cancel.cancelled().await;
@@ -297,14 +307,14 @@ async fn execute(cli: Cli) -> Result<i32, String> {
             action:
                 Daemon::Run {
                     headless,
-                    #[cfg(target_os = "macos")]
+                    #[cfg(all(native_tray, target_os = "macos"))]
                     tray_stdio,
                 },
         } => {
             return daemon(
                 client,
                 headless,
-                #[cfg(target_os = "macos")]
+                #[cfg(all(native_tray, target_os = "macos"))]
                 tray_stdio,
             )
             .await;
@@ -320,6 +330,7 @@ async fn execute(cli: Cli) -> Result<i32, String> {
             action: Daemon::Start,
         } => Request::Status,
         Command::Mcp => return mcp::run(client).await,
+        #[cfg(feature = "dashboard")]
         Command::Dashboard { print_url } => {
             let data = client.call(Request::Dashboard).await?;
             let url = data["url"].as_str().ok_or("missing dashboard URL")?;
