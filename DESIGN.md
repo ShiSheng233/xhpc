@@ -4,7 +4,19 @@
 
 构建需要 Rust、Node.js 24 或更新版本和 pnpm 12。Cargo 会按 `ui/pnpm-lock.yaml` 安装依赖，编译 `ui/` 并将产物嵌入可执行文件。首次构建需要下载依赖。仅构建网页可运行 `pnpm --dir ui install --frozen-lockfile` 和 `pnpm --dir ui run build`，产物位于 `ui/dist/`。运行 xhpc 无需 Node.js。
 
-macOS 菜单栏使用 SwiftUI 和 AppKit，支持 macOS 13 及以上。构建时需要 Xcode 或包含 Swift 编译器的 Command Line Tools。托盘程序随 `xhpc` 一起分发，由 daemon 启动和关闭。Windows 使用系统托盘菜单。
+macOS 菜单栏使用 SwiftUI 和 AppKit，仅支持 Apple Silicon 和 macOS 13 及以上。构建时需要 Xcode 或包含 Swift 编译器的 Command Line Tools。Windows 使用系统托盘菜单。
+
+在 macOS 上执行 `make app`，生成 `target/release/XJTLU HPC.app`。双击启动，从菜单栏打开看板或退出。应用与 CLI 共用默认用户配置，也可用 `open "target/release/XJTLU HPC.app" --args --config /absolute/path/config.toml` 指定配置。若相同配置的 daemon 已运行，请先从原托盘退出。应用使用本地临时签名，未经过 Apple 公证。
+
+`make dist` 在 `target/release/` 生成本地测试用的临时签名 ZIP 和 SHA-256 校验文件。
+
+正式发布使用 `make release`。钥匙串中需有团队 `K43V8XURBW` 的 Developer ID Application 证书和私钥，以及 `notarytool` 的 `transcriber-notary` 凭据。可用 `TEAM_ID`、`SIGN_IDENTITY` 和 `NOTARY_PROFILE` 覆盖。公证凭据与 `[auth]` 的 SSH 密码配置无关。
+
+1. `make release-sign` 使用 Hardened Runtime 和安全时间戳依次签署 CLI 和应用。
+2. `make release-notarize` 将应用提交 Apple 公证。若等待中断，运行 `make release-staple` 继续原有提交。通过后装订公证票据，校验 Gatekeeper，在 `target/distribution/` 生成 `xhpc-<版本>.zip` 和 SHA-256 文件。
+3. `make release-cask` 校验最终 ZIP，直接更新本地 `homebrew-tap` 的 `Casks/xhpc.rb`。可通过 `TAP_DIR` 指定 tap 仓库路径。
+
+`make release` 不推送仓库。将最终 ZIP 上传到 `ShiSheng233/xhpc` 的 `v<版本>` Release 后再推送 tap。发布后可用 `brew install --cask shisheng233/tap/xhpc` 安装应用及 `xhpc` 命令。MCP 客户端可使用 `/opt/homebrew/bin/xhpc` 和参数 `["mcp"]`。
 
 `cargo build --release --locked` 构建 `target/release/xhpc`（Windows 为 `xhpc.exe`）。直接运行会启动本机 daemon 和托盘。`xhpc --help` 列出命令，`xhpc mcp` 通过 stdio 启动 MCP 服务。MCP 客户端的命令填写可执行文件绝对路径，参数为 `["mcp"]`，指定可信配置时使用 `["--config", "配置文件绝对路径", "mcp"]`。
 
