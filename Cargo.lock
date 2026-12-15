@@ -5282,7 +5282,7 @@ dependencies = [
 
 [[package]]
 name = "xhpc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "clap",
@@ -5315,7 +5315,7 @@ dependencies = [
 
 [[package]]
 name = "xhpc-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -5345,7 +5345,7 @@ dependencies = [
 
 [[package]]
 name = "xhpc-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -5356,7 +5356,7 @@ dependencies = [
 
 [[package]]
 name = "xhpc-slurm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "schemars",
  "serde",
