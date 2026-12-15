@@ -71,7 +71,7 @@ impl Agent {
         self.invoke(Request::Files(input)).await
     }
     #[tool(
-        description = "Start a background DTN transfer. Push and sync upload, pull downloads. dry_run previews changes. Returns a transfer ID."
+        description = "Start a background DTN transfer. Push and sync upload, pull downloads. Sync respects local .gitignore rules and skips .git. dry_run previews changes. Returns a transfer ID."
     )]
     async fn xhpc_transfer(&self, Parameters(input): Parameters<Transfer>) -> CallToolResult {
         self.invoke(Request::Transfer(input)).await

@@ -119,7 +119,7 @@ pub enum Command {
     Push(CopyArgs),
     /// Download REMOTE to LOCAL from the DTN.
     Pull(CopyArgs),
-    /// Synchronize LOCAL to REMOTE, preserving unrelated destination files.
+    /// Synchronize LOCAL to REMOTE, respecting .gitignore and preserving unrelated files.
     Sync(CopyArgs),
     /// Show transfer history and progress without logging in.
     Transfers,

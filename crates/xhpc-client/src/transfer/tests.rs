@@ -678,6 +678,119 @@ async fn rsync_prepares_missing_parents_only_for_real_transfers() {
 }
 
 #[tokio::test]
+async fn sync_inherits_repository_rules_and_prunes_before_sftp_and_rsync_planning() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    let src = repo.join("src");
+    for dir in [".git", "src/a", "src/b", "src/generated", "src/nested/.git"] {
+        fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    fs::write(repo.join(".gitignore"), "# local data\n/src/generated/\n!src/generated/keep.csv\n*.csv\n!public.csv\n!.env\n!.git/\n").unwrap();
+    fs::write(
+        src.join("a/.gitignore"),
+        "!keep.csv\n!excluded.csv\n/public.csv\n",
+    )
+    .unwrap();
+    for name in [
+        "a/keep.csv",
+        "a/excluded.csv",
+        "a/public.csv",
+        "b/keep.csv",
+        "b/public.csv",
+        "generated/keep.csv",
+        "nested/.git/public.csv",
+        ".env",
+        "file.txt",
+    ] {
+        fs::write(src.join(name), "sample").unwrap();
+    }
+    let manager = Transfers::new(config(), &root.join("state"), None).unwrap();
+    let (client, server) = tokio::io::duplex(8192);
+    server::run(server, Fixture(root.clone())).await;
+    let session = SftpSession::new(client).await.unwrap();
+    let mut input = request(&src);
+    input.direction = Direction::Sync;
+    input.remote = "~/work".into();
+    input.include = vec!["*.csv".into(), ".env".into()];
+    input.exclude = vec!["a/excluded.csv".into()];
+    input.dry_run = true;
+    for rsync in [false, true] {
+        input.rsync = rsync;
+        let job = Job::new(manager.0.dir.clone(), record(input.clone()));
+        let filters = || policy::Filters::new(&job.input).unwrap();
+        let plan = manager.0.prepare(&job, &session, filters()).await.unwrap();
+        assert_eq!(
+            job.view()["preview"],
+            serde_json::json!(["/lab/work/a/keep.csv", "/lab/work/b/public.csv"])
+        );
+        if rsync {
+            let items: Vec<_> = plan
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|item| item.relative)
+                .collect();
+            assert_eq!(items, ["a/keep.csv", "b/public.csv"]);
+        }
+    }
+    input.rsync = false;
+    input.local = src.join("b/keep.csv").to_str().unwrap().into();
+    for direction in [Direction::Sync, Direction::Push] {
+        input.direction = direction;
+        let job = Job::new(manager.0.dir.clone(), record(input.clone()));
+        let result = manager
+            .0
+            .prepare(&job, &session, policy::Filters::new(&job.input).unwrap())
+            .await;
+        if direction == Direction::Sync {
+            assert!(result.err().unwrap().contains("gitignored"));
+        } else {
+            result.unwrap();
+            assert_eq!(job.view()["files"], 1);
+        }
+    }
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sync_without_git_fails_on_unreadable_rules_and_rechecks_ignored_files_on_resume() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let src = root.join("project");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("data.csv"), "private").unwrap();
+    fs::write(src.join(".gitignore"), [0xff]).unwrap();
+    let manager = Transfers::new(config(), &root.join("state"), None).unwrap();
+    let (client, server) = tokio::io::duplex(8192);
+    server::run(server, Fixture(root.clone())).await;
+    let session = SftpSession::new(client).await.unwrap();
+    let mut input = request(&src);
+    input.direction = Direction::Sync;
+    input.include = vec!["*.csv".into()];
+    input.dry_run = true;
+    let job = Job::new(manager.0.dir.clone(), record(input));
+    let prepare = || {
+        manager
+            .0
+            .prepare(&job, &session, policy::Filters::new(&job.input).unwrap())
+    };
+    assert!(prepare().await.err().unwrap().contains(".gitignore"));
+    fs::write(src.join(".gitignore"), "*.csv\n").unwrap();
+    prepare().await.unwrap();
+    assert_eq!(job.view()["files"], 0);
+    fs::write(src.join(".gitignore"), "!data.csv\n").unwrap();
+    assert!(
+        prepare()
+            .await
+            .err()
+            .unwrap()
+            .contains("source or DTN changed")
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn sftp_and_rsync_plan_only_selected_safe_files() {
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

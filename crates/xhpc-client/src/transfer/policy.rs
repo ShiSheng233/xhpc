@@ -273,6 +273,11 @@ impl Filters {
         if parts(&input.local).chain(parts(&input.remote)).any(secret) {
             return Err(".env, SSH credentials and private state cannot be transferred".into());
         }
+        if input.direction == Direction::Sync
+            && parts(&input.local).any(|part| part.eq_ignore_ascii_case(".git"))
+        {
+            return Err("sync excludes Git metadata".into());
+        }
         if input.direction != Direction::Pull {
             for path in [&input.local, &input.remote] {
                 if (!within_fyp(path, true, false) && !within_fyp(path, false, true))

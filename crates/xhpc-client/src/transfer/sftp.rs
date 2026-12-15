@@ -117,6 +117,18 @@ impl Inner {
         let (mut plan, root) = Plan::roots(session, job, home).await?;
         self.reserve(job, plan.source.clone(), plan.target.clone())?;
         let upload = job.input.direction != Direction::Pull;
+        let mut gitignore = if job.input.direction == Direction::Sync {
+            Some(
+                super::gitignore::Rules::parents(
+                    Path::new(plan.source.text()),
+                    plan.directory,
+                    &self.protected,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         manifest.update(self.config.transfer.host.as_bytes());
         manifest.update(self.config.transfer.port.to_be_bytes());
         for root in [&plan.source, &plan.target] {
@@ -158,9 +170,12 @@ impl Inner {
             if self.protected.contains(local.text())
                 || kind == Kind::Other
                 || !filters.allowed(&relative, local.text(), remote.text(), directory, upload)
+                || gitignore
+                    .as_mut()
+                    .is_some_and(|rules| rules.ignored(Path::new(local.text()), directory))
             {
                 if relative.is_empty() {
-                    return Err("protected or excluded transfer path".into());
+                    return Err("protected, excluded or gitignored transfer path".into());
                 }
                 skipped += 1;
                 continue;
@@ -194,7 +209,13 @@ impl Inner {
                 if !exists && selected {
                     plan.folders.push(relative.clone());
                 }
-                for (name, child) in source.children(session).await?.into_iter().rev() {
+                let children = source.children(session).await?;
+                if let Some(rules) = &mut gitignore {
+                    rules
+                        .descend(Path::new(source.text()), &children, &self.protected)
+                        .await?;
+                }
+                for (name, child) in children.into_iter().rev() {
                     let child_path = if relative.is_empty() {
                         name
                     } else {

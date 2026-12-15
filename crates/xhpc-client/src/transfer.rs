@@ -1,6 +1,7 @@
 //! One background worker and one independent DTN session per active transfer.
 mod edit;
 mod files;
+mod gitignore;
 mod policy;
 mod rsync;
 mod sftp;
