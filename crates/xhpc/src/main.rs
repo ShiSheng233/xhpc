@@ -180,11 +180,12 @@ async fn transfer(
     } else {
         (args.source, args.destination)
     };
+    let (default_local, default_remote) = client.project.roots(direction == Direction::Pull);
     let local = local
-        .or_else(|| client.project.local.as_ref()?.to_str().map(str::to_owned))
+        .or_else(|| default_local?.to_str().map(str::to_owned))
         .ok_or("missing local path")?;
     let remote = remote
-        .or_else(|| client.project.remote.clone())
+        .or_else(|| default_remote.map(str::to_owned))
         .ok_or("missing remote path")?;
     if local.is_empty() || remote.is_empty() {
         return Err("transfer paths cannot be empty".into());

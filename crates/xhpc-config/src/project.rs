@@ -20,9 +20,46 @@ pub struct Project {
     pub remote: Option<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
+    pub sync: Option<SyncFilters>,
+    pub results: Option<Results>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyncFilters {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Results {
+    pub local: PathBuf,
+    pub remote: String,
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl Project {
+    pub fn roots(&self, pull: bool) -> (Option<&Path>, Option<&str>) {
+        if pull && let Some(results) = &self.results {
+            return (Some(&results.local), Some(&results.remote));
+        }
+        (self.local.as_deref(), self.remote.as_deref())
+    }
+
+    pub fn filters(&self, pull: bool) -> (&[String], &[String]) {
+        if pull && let Some(results) = &self.results {
+            return (&results.include, &results.exclude);
+        }
+        if !pull && let Some(sync) = &self.sync {
+            return (&sync.include, &sync.exclude);
+        }
+        (&self.include, &self.exclude)
+    }
+
     /// Load an explicit project file. Without a path the result is inert
     /// defaults: arbitrary working-directory content is never trusted.
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
@@ -38,10 +75,24 @@ impl Project {
     fn parse(content: &str, base: Option<&Path>) -> Result<Self, String> {
         let mut project: Project =
             toml::from_str(content).map_err(|e| super::sanitize_toml_error(content, &e))?;
-        if let (Some(base), Some(local)) = (base, &mut project.local)
-            && local.is_relative()
+        if project.sync.is_some() && (!project.include.is_empty() || !project.exclude.is_empty()) {
+            return Err("move top-level include and exclude into [sync]".into());
+        }
+        for local in [
+            project.local.as_mut(),
+            project.results.as_mut().map(|r| &mut r.local),
+        ]
+        .into_iter()
+        .flatten()
         {
-            *local = base.join(&*local);
+            if local.as_os_str().is_empty() {
+                return Err("project local path must not be empty".into());
+            }
+            if let Some(base) = base
+                && local.is_relative()
+            {
+                *local = base.join(&*local);
+            }
         }
         project.validate()
     }
@@ -51,6 +102,9 @@ impl Project {
             if let Some(value) = value {
                 validate_remote_path(field, value)?;
             }
+        }
+        if let Some(results) = &self.results {
+            validate_remote_path("results.remote", &results.remote)?;
         }
         Ok(self)
     }
@@ -97,6 +151,28 @@ mod tests {
         assert_eq!(project.remote.as_deref(), Some("~/work/main/"));
         assert_eq!(project.include, ["*.rs", "data/"]);
         assert_eq!(project.exclude, ["target/", "*.log"]);
+    }
+
+    #[test]
+    fn download_defaults_are_independent_and_relative_to_the_project_file() {
+        let project = Project::parse(
+            "local='.'\nremote='~/work'\n[sync]\ninclude=['src/**']\nexclude=['*.csv']\n\
+             [results]\nlocal='reports'\nremote='~/work/out'\ninclude=['*.csv']\nexclude=['scratch']",
+            Some(Path::new("/tmp/demo")),
+        ).unwrap();
+        assert_eq!(
+            project.roots(true),
+            (Some(Path::new("/tmp/demo/reports")), Some("~/work/out"))
+        );
+        assert_eq!(project.roots(false).1, Some("~/work"));
+        assert_eq!(project.filters(false).0, ["src/**"]);
+        assert_eq!(project.filters(true).0, ["*.csv"]);
+        assert_eq!(project.filters(true).1, ["scratch"]);
+        assert!(Project::parse("include=['a']\n[sync]\ninclude=['b']", None).is_err());
+        assert!(Project::parse("[results]\nremote='~/out'\nlocal=''", None).is_err());
+        assert!(
+            Project::parse("[results]\nremote='~/out'\nlocal='out'\nhost='other'", None).is_err()
+        );
     }
 
     #[test]

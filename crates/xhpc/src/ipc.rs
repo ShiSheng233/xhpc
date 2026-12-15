@@ -258,10 +258,11 @@ impl Client {
                     .into_os_string()
                     .into_string()
                     .map_err(|_| "local path must be UTF-8")?;
+                let (include, exclude) = self.project.filters(input.direction == Direction::Pull);
                 if input.include.is_empty() {
-                    input.include.clone_from(&self.project.include);
+                    input.include.extend_from_slice(include);
                 }
-                input.exclude.extend_from_slice(&self.project.exclude);
+                input.exclude.extend_from_slice(exclude);
             }
             _ => (),
         }
