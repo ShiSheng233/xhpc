@@ -4,11 +4,11 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let source = "src/tray/Tray.swift";
         println!("cargo:rerun-if-changed={source}");
-        let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
-            "aarch64" => "arm64",
-            "x86_64" => "x86_64",
-            arch => panic!("unsupported macOS architecture: {arch}"),
-        };
+        assert_eq!(
+            env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
+            Ok("aarch64"),
+            "xhpc for macOS requires Apple Silicon"
+        );
         let status = Command::new("xcrun")
             .args([
                 "--sdk",
@@ -18,7 +18,7 @@ fn main() {
                 "-O",
                 "-target",
             ])
-            .arg(format!("{arch}-apple-macosx13.0"))
+            .arg("arm64-apple-macosx13.0")
             .args([source, "-o"])
             .arg(Path::new(&env::var_os("OUT_DIR").unwrap()).join("xhpc-tray"))
             .status()
