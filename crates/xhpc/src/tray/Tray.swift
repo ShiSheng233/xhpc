@@ -247,16 +247,65 @@ private final class Tray: NSObject {
 
 @main
 private enum MenuBarApp {
+    #if XHPC_APP
+    @MainActor private static func launchDaemon() throws -> Process {
+        let child = Process()
+        child.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/xhpc")
+        var args = [String]()
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--config" {
+            args = ["--config", CommandLine.arguments[2]]
+        }
+        child.arguments = args + ["daemon", "run", "--tray-stdio"]
+        let requests = Pipe(), events = Pipe()
+        child.standardInput = requests
+        child.standardOutput = events
+        try child.run()
+        // Keep the same line protocol as the standalone CLI's embedded tray.
+        guard dup2(events.fileHandleForReading.fileDescriptor, STDIN_FILENO) >= 0,
+              dup2(requests.fileHandleForWriting.fileDescriptor, STDOUT_FILENO) >= 0 else {
+            child.terminate()
+            throw POSIXError(.EIO)
+        }
+        return child
+    }
+
+    @MainActor private static func startupError() {
+        let alert = NSAlert()
+        alert.messageText = "XJTLU HPC could not start"
+        alert.informativeText = "Check whether xhpc is already running and whether your configuration is valid."
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+        exit(1)
+    }
+    #endif
+
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        #if XHPC_APP
+        let daemon: Process?
+        if CommandLine.arguments.dropFirst() == ["--tray-stdio"] {
+            daemon = nil
+        } else {
+            do { daemon = try launchDaemon() }
+            catch { startupError(); return }
+        }
+        #endif
         let tray = Tray()
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine() {
                 guard let message = try? JSONDecoder().decode(Message.self, from: Data(line.utf8)) else { exit(1) }
                 DispatchQueue.main.async { tray.receive(message) }
             }
-            // The daemon owns this status item, even while a native dialog is open.
+            #if XHPC_APP
+            if let daemon {
+                daemon.waitUntilExit()
+                if daemon.terminationStatus != 0 {
+                    DispatchQueue.main.async { startupError() }
+                    return
+                }
+            }
+            #endif
             exit(0)
         }
         app.run()

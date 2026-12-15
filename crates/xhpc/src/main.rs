@@ -210,7 +210,11 @@ async fn transfer(
     }
 }
 
-async fn daemon(client: Client, headless: bool) -> Result<i32, String> {
+async fn daemon(
+    client: Client,
+    headless: bool,
+    #[cfg(target_os = "macos")] tray_stdio: bool,
+) -> Result<i32, String> {
     let service = client.serve().await?;
     let cancel = service.cancel.clone();
     let signal = cancel.clone();
@@ -228,6 +232,8 @@ async fn daemon(client: Client, headless: bool) -> Result<i32, String> {
             .set(picker)
             .map_err(|_| "file picker already registered")?;
         tray::run(
+            #[cfg(target_os = "macos")]
+            tray_stdio,
             &client.config.tray.name,
             service.url.get().unwrap().clone(),
             std::sync::Arc::new(move || state.state()),
@@ -287,8 +293,21 @@ async fn execute(cli: Cli) -> Result<i32, String> {
             return Ok(0);
         }
         Command::Daemon {
-            action: Daemon::Run { headless },
-        } => return daemon(client, headless).await,
+            action:
+                Daemon::Run {
+                    headless,
+                    #[cfg(target_os = "macos")]
+                    tray_stdio,
+                },
+        } => {
+            return daemon(
+                client,
+                headless,
+                #[cfg(target_os = "macos")]
+                tray_stdio,
+            )
+            .await;
+        }
         Command::Daemon {
             action: Daemon::Stop { force },
         } => Request::Stop { force },

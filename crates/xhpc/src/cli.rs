@@ -157,6 +157,9 @@ pub enum Daemon {
     Run {
         #[arg(long)]
         headless: bool,
+        #[cfg(target_os = "macos")]
+        #[arg(long, hide = true, conflicts_with = "headless")]
+        tray_stdio: bool,
     },
     /// Interrupt active transfers and sessions only when --force is supplied.
     Stop {
