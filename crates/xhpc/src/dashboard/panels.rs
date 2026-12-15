@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use xhpc_client::api::{
-    FileAction, Files, Jobs, Logs, Request, ResourceQuery, TransferAction, Transfers,
+    ById, FileAction, Files, Jobs, Logs, Request, ResourceQuery, TransferAction, Transfers,
 };
 
 use crate::service::Service;
@@ -20,6 +20,12 @@ pub(super) enum View {
         group: Option<String>,
     },
     Job {
+        id: String,
+    },
+    Usage {
+        id: String,
+    },
+    Why {
         id: String,
     },
     Logs {
@@ -45,7 +51,22 @@ impl View {
     pub(super) async fn load(self, service: &Service) -> Result<Value, String> {
         let history = matches!(self, Self::History { .. });
         let request = match self {
-            Self::Overview {} => Request::Status,
+            Self::Overview {} => {
+                let mut status = service.call(Request::Status).await?;
+                if let Some(tunnels) = status["tunnels"].as_array_mut() {
+                    for tunnel in tunnels {
+                        if let Some(fields) = tunnel.as_object_mut() {
+                            fields.retain(|name, _| {
+                                matches!(
+                                    name.as_str(),
+                                    "job_id" | "local_address" | "node" | "port"
+                                )
+                            });
+                        }
+                    }
+                }
+                return Ok(status);
+            }
             Self::Cluster {} => {
                 let config = service.config();
                 return Ok(serde_json::json!({
@@ -64,6 +85,8 @@ impl View {
                 details: true,
                 ..Default::default()
             }),
+            Self::Usage { id } => Request::Usage(ById { id }),
+            Self::Why { id } => Request::Why(ById { id }),
             Self::Logs { id, stream, cursor } => {
                 if !matches!(stream.as_str(), "stdout" | "stderr") {
                     return Err("Unknown log stream".into());

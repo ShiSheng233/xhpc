@@ -9,6 +9,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { fileLimitMessage, Grid, Section, stateInfo, Status, useText } from './common'
 import type { Job, LogChunk, Navigate, Page, Section as Nav, Stream } from './api'
 import type { DependencyGraph, DependencyProps } from './dependencies'
+import { JobReport } from './report'
 
 function Dependencies(props: DependencyProps) {
   const t = useText()
@@ -433,6 +434,9 @@ export function JobDetails({ job, go, section }: { job?: Job; go: Navigate; sect
           ))}
         </div>
       </div>
+      {!job.array_tasks?.length && (
+        <JobReport key={`${job.id}-${job.state}`} id={job.id} pending={job.state === 'PENDING'} />
+      )}
       {job.upstream?.length || job.downstream?.length ? <Dependencies source={job} go={go} /> : null}
       {job.experiment && (
         <Section title={t('实验记录', 'Experiment record')}>

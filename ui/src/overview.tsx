@@ -52,6 +52,23 @@ export function OverviewPanel({ value, go }: { value: Overview; go: Navigate }) 
           ))}
         </div>
       )}
+      {value.tunnels.length > 0 && (
+        <Section title={t('端口转发', 'Port forwarding')}>
+          <Grid headers={[t('作业号', 'Job ID'), t('本机地址', 'Local address'), t('计算节点', 'Compute node')]}>
+            {value.tunnels.map((tunnel) => (
+              <TableRow key={tunnel.local_address}>
+                <TableCell>
+                  <Button variant="link" className="p-0" onClick={() => go({ view: 'job', id: tunnel.job_id }, 'queue')}>
+                    {tunnel.job_id}
+                  </Button>
+                </TableCell>
+                <TableCell>{tunnel.local_address}</TableCell>
+                <TableCell>{tunnel.node}:{tunnel.port}</TableCell>
+              </TableRow>
+            ))}
+          </Grid>
+        </Section>
+      )}
       <Section
         title={
           <>

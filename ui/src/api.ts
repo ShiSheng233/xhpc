@@ -44,6 +44,7 @@ export interface Overview {
   dtn: number
   operations: string[]
   transfers: Transfer[]
+  tunnels: { job_id: string; local_address: string; node: string; port: number }[]
   shells: { id: string; status: string; job_id?: string; profile?: string; exit_code?: number }[]
 }
 export interface Job {
@@ -149,6 +150,10 @@ function fetchView(payload: string, signal: AbortSignal) {
     redirect: 'error',
     credentials: 'omit',
   })
+}
+
+export function requestReport(view: 'usage' | 'why', id: string, signal: AbortSignal) {
+  return fetchView(JSON.stringify({ view, id }), signal)
 }
 
 export function useCluster() {
