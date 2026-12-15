@@ -11,7 +11,7 @@ use crate::{Plan, api::Jobs};
 
 // Slurm annotates live IDs with time offsets and the dependency state. Only
 // aftercorr implicitly refers to the corresponding upstream array index.
-fn upstream<'a>(id: &'a str, dependency: &'a str) -> impl Iterator<Item = Cow<'a, str>> {
+pub(super) fn upstream<'a>(id: &'a str, dependency: &'a str) -> impl Iterator<Item = Cow<'a, str>> {
     let task = id.split_once('_').map(|(_, task)| task);
     dependency.split([',', '?']).flat_map(move |clause| {
         let clause = clause.trim();

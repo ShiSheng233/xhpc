@@ -6,6 +6,8 @@ mod groups;
 mod jobs;
 mod logs;
 mod resources;
+mod usage;
+mod why;
 
 pub use resources::resource_plans;
 
