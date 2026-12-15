@@ -3,6 +3,7 @@ name = "xhpc-client"
 description = "Shared SSH execution and Slurm operations for xhpc"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
