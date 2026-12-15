@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use xhpc_client::api::Request;
+use xhpc_client::api::{Direction, Edit, Request};
 use xhpc_config::{Config, Project};
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -276,9 +276,12 @@ impl Client {
             Err(e) => return Err(format!("cannot connect to daemon: {e}")),
         };
         let submission = matches!(&request, Request::Sbatch(_));
+        let saving = matches!(&request, Request::Edit(Edit::Save { .. }));
         let failure = |e: io::Error| {
             if submission {
                 format!("submission_unknown: daemon communication lost ({e})")
+            } else if saving {
+                format!("save_unknown: daemon communication lost ({e})")
             } else {
                 format!("daemon communication failed: {e}")
             }

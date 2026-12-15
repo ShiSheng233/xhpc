@@ -21,7 +21,7 @@ const INVALID_TEXT: &str = "editing requires UTF-8 text without NUL bytes";
 
 #[derive(Default)]
 pub(super) struct Active {
-    pub(super) path: Option<Location>,
+    pub(super) reservation: Option<(Location, String)>,
     pub(super) connected: bool,
     pub(super) finished: CancellationToken,
 }
@@ -91,11 +91,10 @@ impl Inner {
             return Err("protected or invalid edit path".into());
         }
         let target = Location::Remote(path.clone());
-        {
-            let mut registry = self.registry.lock().unwrap();
-            registry.check_paths(&target, &target)?;
-            registry.edits.get_mut(&id).unwrap().path = Some(target.clone());
-        }
+        self.registry
+            .lock()
+            .unwrap()
+            .reserve_edit(id, &target, home)?;
         let original = attributes(session, &target).await?;
         let text = match input {
             Edit::Open { .. } => read_text(session, &path, &original).await?,
@@ -123,7 +122,7 @@ impl Inner {
     ) -> Result<()> {
         let part = target
             .parent()?
-            .join(&format!(".xhpc-{}.part", Uuid::new_v4().simple()));
+            .join(&format!(".xhpc-tx_edit_{}.part", Uuid::new_v4().simple()));
         let mut attrs = FileAttributes::empty();
         attrs.permissions = Some(0o600);
         let mut writer = session
@@ -165,14 +164,14 @@ impl Inner {
             if !same_access(&ready, original) || ready.size != staged.size {
                 return Err("staged file permissions or size changed".into());
             }
-            if !session
-                .posix_rename(part.text(), target.text())
-                .await
-                .map_err(message)?
-            {
-                return Err("DTN does not support atomic file replacement".into());
+            match session.posix_rename(part.text(), target.text()).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("DTN does not support atomic file replacement".into()),
+                Err(e @ russh_sftp::client::error::Error::Status(_)) => Err(message(e)),
+                Err(e) => Err(format!(
+                    "save_unknown: lost DTN rename acknowledgement ({e})"
+                )),
             }
-            Ok(())
         }
         .await;
         if result.is_err() {

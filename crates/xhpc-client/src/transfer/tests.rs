@@ -363,6 +363,24 @@ impl server::Handler for Fixture {
 }
 
 #[test]
+fn staging_files_cannot_be_previewed_edited_or_transferred() {
+    for name in [
+        ".xhpc-tx_edit_37.part",
+        ".xhpc-tx_92.rsync/notes.txt",
+        ".xhpc-0123456789abcdef0123456789abcdef.part",
+    ] {
+        let path = format!("~/src/{name}");
+        assert!(!preview_allowed(&path));
+        assert!(!edit_allowed(&path));
+        let mut input = request(&std::env::temp_dir().join("out"));
+        let filters = policy::Filters::new(&input).unwrap();
+        assert!(!filters.allowed(name, &input.local, &path, false, false));
+        input.remote = path;
+        assert!(policy::Filters::new(&input).is_err());
+    }
+}
+
+#[test]
 fn editable_paths_must_pass_preview_and_upload_restrictions() {
     assert!(edit_allowed("~/FYP/main/scripts/作业 1.sh"));
     assert!(edit_allowed("/scratch/project/a.py"));
@@ -559,6 +577,52 @@ async fn preview_and_verified_resume_preserve_unrelated_files_and_reject_mismatc
     );
     assert_eq!(fs::read(&output).unwrap(), b"fictional contents");
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_writes_block_edit_aliases_until_cancelled_and_cannot_resume_during_save() {
+    let temp = tempdir().unwrap();
+    let manager = Transfers::new(config(), &temp.path().join("state"), None).unwrap();
+    let _busy = manager.0.slots.acquire_many(4).await.unwrap();
+    let mut upload = request(&temp.path().join("src"));
+    upload.direction = Direction::Sync;
+    let edit = Uuid::new_v4();
+    let reserve = |path: &str| {
+        let mut registry = manager.0.registry.lock().unwrap();
+        registry.edits.insert(edit, edit::Active::default());
+        registry.reserve_edit(edit, &Location::Remote(path.into()), "/lab".into())
+    };
+    for remote in ["~/src/", "./src//note.txt", "/lab/src"] {
+        upload.remote = remote.into();
+        let queued = manager.start(upload.clone()).await.unwrap();
+        let id = queued["id"].as_str().map(str::to_owned);
+        assert!(reserve("/lab/src/note.txt").is_err());
+        reserve("/lab/src2/note.txt").unwrap();
+        manager
+            .manage(Request {
+                action: TransferAction::Cancel,
+                id: id.clone(),
+            })
+            .await
+            .unwrap();
+        reserve("/lab/src/note.txt").unwrap();
+        assert!(manager.start(upload.clone()).await.is_err());
+        assert!(
+            manager
+                .manage(Request {
+                    action: TransferAction::Resume,
+                    id
+                })
+                .await
+                .is_err()
+        );
+        manager.0.registry.lock().unwrap().edits.remove(&edit);
+    }
+    upload.dry_run = true;
+    manager.start(upload).await.unwrap();
+    reserve("/lab/src/note.txt").unwrap();
+    manager.0.registry.lock().unwrap().edits.remove(&edit);
+    manager.shutdown().await;
 }
 
 #[tokio::test]

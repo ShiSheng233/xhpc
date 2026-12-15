@@ -164,6 +164,9 @@ async fn edit(State(app): State<Arc<Dashboard>>, headers: HeaderMap, body: Reque
     {
         Ok(data) => Json(data).into_response(),
         Err(error) if error.starts_with("edit conflict:") => StatusCode::CONFLICT.into_response(),
+        Err(error) if error.starts_with("save_unknown:") => {
+            StatusCode::GATEWAY_TIMEOUT.into_response()
+        }
         Err(error) if error == EDIT_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(error) => (StatusCode::BAD_GATEWAY, error).into_response(),
     }

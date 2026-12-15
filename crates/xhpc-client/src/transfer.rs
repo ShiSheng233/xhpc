@@ -378,6 +378,13 @@ impl Transfers {
                     Checkpoint::default(),
                 ),
             };
+            for active in registry.edits.values() {
+                if let Some((path, home)) = &active.reservation
+                    && upload_overlaps(&input, path, home)?
+                {
+                    return Err("paths overlap an active file edit".into());
+                }
+            }
             let job = Job::new(
                 self.0.dir.clone(),
                 Record {
@@ -454,10 +461,34 @@ impl Transfers {
     }
 }
 
+// Until SFTP resolves the exact destination, a directory upload can replace
+// anything below its root. Resolve relative paths with the editing DTN's home.
+fn upload_overlaps(input: &Transfer, path: &Location, home: &str) -> Result<bool> {
+    if input.dry_run || input.direction == crate::api::Direction::Pull {
+        return Ok(false);
+    }
+    let root = Location::Remote(policy::remote_path(&input.remote, home)?);
+    Ok(root.overlaps(path))
+}
+
 impl Registry {
+    fn reserve_edit(&mut self, id: Uuid, path: &Location, home: String) -> Result<()> {
+        self.check_paths(path, path)?;
+        for job in self.jobs.values() {
+            if !job.finished.is_cancelled()
+                && job.paths.lock().unwrap().is_none()
+                && upload_overlaps(&job.input, path, &home)?
+            {
+                return Err(format!("paths overlap pending upload {}", job.id));
+            }
+        }
+        self.edits.get_mut(&id).unwrap().reservation = Some((path.clone(), home));
+        Ok(())
+    }
+
     fn check_paths(&self, source: &Location, target: &Location) -> Result<()> {
         for edit in self.edits.values() {
-            if let Some(path) = &edit.path
+            if let Some((path, _)) = &edit.reservation
                 && (path.overlaps(source) || path.overlaps(target))
             {
                 return Err("paths overlap an active file edit".into());

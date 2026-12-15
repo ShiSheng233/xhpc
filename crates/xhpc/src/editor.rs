@@ -6,6 +6,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::process::Command;
 use xhpc_client::{
@@ -110,14 +111,42 @@ pub async fn edit(client: &Client, path: String) -> Result<i32, String> {
         eprintln!("xhpc: no changes");
         return Ok(0);
     }
-    client
+    let submitted = Sha256::digest(text.as_bytes());
+    let result = client
         .call(Request::Edit(Edit::Save {
-            path: doc.path,
+            path: doc.path.clone(),
             version: doc.version,
             text,
         }))
-        .await
-        .map_err(keep)?;
+        .await;
+    if let Err(error) = result {
+        if !error.starts_with("save_unknown:") {
+            return Err(keep(error));
+        }
+        match client
+            .call(Request::Edit(Edit::Open { path: doc.path }))
+            .await
+        {
+            Ok(remote)
+                if remote["text"]
+                    .as_str()
+                    .is_some_and(|s| Sha256::digest(s.as_bytes()) == submitted) =>
+            {
+                eprintln!("xhpc: remote content matches the submitted draft after reconnecting");
+                return Ok(0);
+            }
+            Ok(_) => {
+                return Err(keep(format!(
+                    "{error}\nRemote content differs from the submitted draft. No retry was made."
+                )));
+            }
+            Err(check) => {
+                return Err(keep(format!(
+                    "{error}\nCannot verify remote content: {check}"
+                )));
+            }
+        }
+    }
     eprintln!("xhpc: saved remote file");
     Ok(0)
 }

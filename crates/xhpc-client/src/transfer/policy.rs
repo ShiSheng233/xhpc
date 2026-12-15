@@ -142,6 +142,9 @@ fn secret(part: &str) -> bool {
     matches!(lower.as_str(), ".env" | ".ssh" | ".xhpc" | "known_hosts")
         || lower.starts_with(".env.")
         || lower.starts_with(".xhpc-tx_")
+        // Older editors staged files before the shared transfer prefix existed.
+        || lower.strip_prefix(".xhpc-").and_then(|s| s.strip_suffix(".part"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn blocked(part: &str) -> bool {
