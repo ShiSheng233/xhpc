@@ -1,13 +1,17 @@
 import { Graph, layout, type EdgeLabel, type GraphLabel, type NodeLabel } from '@dagrejs/dagre'
-import { useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { CircleAlert, X } from 'lucide-react'
+import { useId, useMemo, useState } from 'react'
+import { Button } from '@/components/ui/button'
 import { useIsMobile } from '@/hooks/use-mobile'
-import type { Job, Navigate } from './api'
+import type { Job, Navigate, Page } from './api'
 import { stateInfo, Status, useText } from './common'
+import { DependencyViewport } from './dependency-viewport'
 
 export interface DependencyProps {
   source: Job | Job[]
   jobs?: Job[]
   complete?: boolean
+  page?: Page
   go: Navigate
 }
 
@@ -16,9 +20,9 @@ const maxEdges = 64
 const width = 176
 const height = 84
 
-function arrange(source: Job | Job[], jobs: Job[] | undefined, mobile: boolean, complete: boolean) {
+function arrange(source: Job | Job[], mobile: boolean, complete: boolean) {
   const rows = Array.isArray(source) ? source : [source]
-  const graph = new Graph<GraphLabel, NodeLabel & { job?: Job }, EdgeLabel>()
+  const graph = new Graph<GraphLabel, NodeLabel, EdgeLabel>()
     .setGraph({
       rankdir: mobile ? 'TB' : 'LR',
       nodesep: 16,
@@ -56,34 +60,86 @@ function arrange(source: Job | Job[], jobs: Job[] | undefined, mobile: boolean, 
     if (partial) break
   }
   layout(graph)
-  // Use loaded states even when the related job is on another page or filtered out.
-  for (const job of jobs ?? rows) {
-    if (graph.hasNode(job.id)) graph.node(job.id).job = job
-  }
   const nodes = graph.nodes().sort((a, b) => {
     const dx = graph.node(a).x! - graph.node(b).x!
     const dy = graph.node(a).y! - graph.node(b).y!
     return mobile ? dy || dx : dx || dy
   })
-  return { graph, nodes, partial }
+  const links = graph.edges().map((edge) => ({
+    from: edge.v,
+    to: edge.w,
+    points: graph.edge(edge).points!.map(({ x, y }) => `${x},${y}`).join(' '),
+  }))
+  return { graph, nodes, links, partial }
 }
 
-export function DependencyGraph({ source, jobs, go, complete = false }: DependencyProps) {
-  const t = useText()
+// Set iteration visits newly added jobs once, including in diamonds and cycles.
+function trace(graph: Graph<GraphLabel, NodeLabel, EdgeLabel>, id: string, upstream: boolean) {
+  const seen = new Set([id])
+  for (const job of seen) {
+    const next = upstream ? graph.predecessors(job) : graph.successors(job)
+    for (const other of next ?? []) seen.add(other)
+  }
+  return seen
+}
+
+export function DependencyGraph({ source, jobs, go, page, complete = false }: DependencyProps) {
   const mobile = useIsMobile()
+  const t = useText()
   const arrow = useId()
-  const viewport = useRef<HTMLDivElement>(null)
-  const { graph, nodes, partial } = useMemo(
-    () => arrange(source, jobs, mobile, complete),
-    [source, jobs, mobile, complete],
+  const [hovered, setHovered] = useState<string>()
+  const [focused, setFocused] = useState<string>()
+  const [selected, setSelected] = useState<string>()
+  // Polls replace the job objects. Only the ordered IDs and dependency lists affect Dagre.
+  const topology = useMemo(
+    () => JSON.stringify(source, ['id', 'upstream', 'requested_upstream', 'downstream']),
+    [source],
+  )
+  const { graph, nodes, links, partial } = useMemo(
+    () => arrange(source, mobile, complete),
+    [topology, mobile, complete],
   )
   const current = Array.isArray(source) ? undefined : source.id
-  const anchor = graph.node(current ?? nodes[0])
-  useLayoutEffect(() => {
-    const area = viewport.current!
-    area.scrollLeft = anchor.x! - area.clientWidth / 2
-    area.scrollTop = anchor.y! - area.clientHeight / 2
-  }, [anchor.x, anchor.y, mobile])
+  const unloaded = t('未加载状态', 'State not loaded')
+  const { cards, failures } = useMemo(() => {
+    // Include known states from outside the active page or filter.
+    const loaded = new Map<string, Job>()
+    for (const job of jobs ?? (Array.isArray(source) ? source : [source])) {
+      if (graph.hasNode(job.id)) loaded.set(job.id, job)
+    }
+    const failures: string[] = []
+    const cards = nodes.map((id) => {
+      const job = loaded.get(id)
+      const [zh, en, tone] = job ? stateInfo(job.state) : [unloaded, unloaded]
+      const failed = tone === 'failed'
+      if (failed) failures.push(id)
+      const upstream = graph.predecessors(id)?.join(', ')
+      const downstream = graph.successors(id)?.join(', ')
+      const label = [
+        `#${id}`,
+        job?.name,
+        t(zh, en),
+        upstream && t(`上游 ${upstream}`, `Upstream ${upstream}`),
+        downstream && t(`下游 ${downstream}`, `Downstream ${downstream}`),
+      ].filter(Boolean).join(t('，', ', '))
+      return { id, job, failed, label, node: graph.node(id) }
+    })
+    return { cards, failures }
+  }, [graph, nodes, jobs, source, unloaded])
+
+  const index = selected ? failures.indexOf(selected) : -1
+  const pinned = index >= 0 ? selected : undefined
+  const active = [hovered, focused, pinned].find((id) => id && graph.hasNode(id))
+  const impact = useMemo(() => pinned ? trace(graph, pinned, false) : undefined, [graph, pinned])
+  const upstream = useMemo(() => active ? trace(graph, active, true) : undefined, [graph, active])
+  const downstream = useMemo(
+    () => active && active !== pinned ? trace(graph, active, false) : impact,
+    [graph, active, pinned, impact],
+  )
+  const jump = index >= 0 && failures.length > 1
+    ? t('下一个失败作业', 'Next failed job')
+    : t('定位失败作业', 'Jump to failed job')
+  const clear = t('取消高亮', 'Clear highlight')
 
   const count = t(
     `${nodes.length} 个作业，${graph.edgeCount()} 条依赖`,
@@ -94,75 +150,104 @@ export function DependencyGraph({ source, jobs, go, complete = false }: Dependen
     : complete
       ? t('全部关联作业', 'All related jobs')
       : t('本页作业', 'Jobs on this page')
-  const unloaded = t('未加载状态', 'State not loaded')
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span>{scope}</span>
-        <span>{count}</span>
-      </div>
-      {partial && (
-        <p role="status" className="text-sm">
-          {t('仅显示部分依赖', 'Only some dependencies are shown.')}
-        </p>
+    <DependencyViewport
+      graph={graph}
+      anchor={current ?? nodes[0]}
+      page={page}
+      scope={scope}
+      count={count}
+      partial={partial}
+      actions={(locate) => failures.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          <Button
+            variant="destructive"
+            size="sm"
+            title={jump}
+            aria-label={`${jump} (${failures.length})`}
+            onClick={() => {
+              const id = failures[(index + 1) % failures.length]
+              setSelected(id)
+              locate(id)
+            }}
+          >
+            <CircleAlert />
+            {t('失败', 'Failed')} {pinned && `${index + 1}/`}{failures.length}
+          </Button>
+          {impact && (
+            <>
+              <span role="status" className="text-muted-foreground">
+                #{pinned} <span className="ml-1">{t(`下游 ${impact.size - 1}`, `${impact.size - 1} downstream`)}</span>
+              </span>
+              <Button size="icon-sm" variant="ghost" title={clear} aria-label={clear} onClick={() => setSelected(undefined)}>
+                <X />
+              </Button>
+            </>
+          )}
+        </div>
       )}
-      <div
-        ref={viewport}
-        role="region"
-        aria-label={scope}
-        tabIndex={0}
-        className="max-h-88 overflow-auto rounded-lg border bg-sidebar focus-visible:outline-2"
-      >
-        <svg width={graph.graph().width} height={graph.graph().height} className="mx-auto block max-w-none">
-          <defs>
-            <marker id={arrow} markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">
-              <path d="M0 0 L8 4 L0 8 Z" className="fill-muted-foreground" />
-            </marker>
-          </defs>
-          <g aria-hidden="true" className="fill-none stroke-muted-foreground" strokeWidth="1.5">
-            {graph.edges().map((edge) => (
-              <polyline
-                key={`${edge.v}:${edge.w}`}
-                points={graph.edge(edge).points!.map(({ x, y }) => `${x},${y}`).join(' ')}
-                markerEnd={`url(#${arrow})`}
-              />
-            ))}
-          </g>
-          {nodes.map((id) => {
-            const { x, y, job } = graph.node(id)
-            const upstream = graph.predecessors(id)?.join(', ')
-            const downstream = graph.successors(id)?.join(', ')
-            const [zh, en] = job ? stateInfo(job.state) : [unloaded, unloaded]
-            const label = [
-              `#${id}`,
-              job?.name,
-              t(zh, en),
-              upstream && t(`上游 ${upstream}`, `Upstream ${upstream}`),
-              downstream && t(`下游 ${downstream}`, `Downstream ${downstream}`),
-            ].filter(Boolean).join(' · ')
-            return (
-              <foreignObject key={id} x={x! - width / 2} y={y! - height / 2} width={width} height={height}>
-                <button
-                  type="button"
-                  title={label}
-                  aria-label={label}
-                  aria-current={id === current ? 'page' : undefined}
-                  onClick={() => go({ view: 'job', id })}
-                  className={`flex size-full flex-col justify-center gap-1 overflow-hidden rounded-lg border bg-background px-3 text-left hover:border-ring focus-visible:outline-2 focus-visible:-outline-offset-3 focus-visible:outline-ring aria-[current=page]:border-2 aria-[current=page]:border-ring ${job ? '' : 'border-dashed border-muted-foreground'}`}
-                >
-                  <span className="w-full truncate font-mono text-sm font-semibold">#{id}</span>
-                  {job?.name && <span className="w-full truncate text-xs">{job.name}</span>}
-                  {job ? (
-                    <Status state={job.state} />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">{unloaded}</span>
-                  )}
-                </button>
-              </foreignObject>
-            )
-          })}
-        </svg>
-      </div>
-    </div>
+    >
+      <defs>
+        <marker id={arrow} markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">
+          <path d="M0 0 L8 4 L0 8 Z" className="fill-muted-foreground supports-[fill:context-stroke]:fill-[context-stroke]" />
+        </marker>
+      </defs>
+      <g aria-hidden="true" className="fill-none stroke-muted-foreground" strokeWidth="1.5">
+        {links.map(({ from, to, points }) => {
+          const before = upstream?.has(from) && upstream.has(to)
+          const after = downstream?.has(from) && downstream.has(to)
+          return (
+            <polyline
+              key={`${from}:${to}`}
+              points={points}
+              markerEnd={`url(#${arrow})`}
+              strokeWidth={before || after ? 2 : undefined}
+              className={after && active === pinned ? 'stroke-destructive' : before || after ? 'stroke-ring' : active ? 'opacity-20' : ''}
+            />
+          )
+        })}
+      </g>
+      {cards.map(({ id, job, failed, label, node }) => {
+        const before = upstream?.has(id)
+        const after = downstream?.has(id)
+        const border = failed || (after && active === pinned)
+          ? 'border-destructive'
+          : before || after || current === id ? 'border-ring' : job ? '' : 'border-muted-foreground'
+        return (
+          <foreignObject
+            key={id}
+            x={node.x! - width / 2}
+            y={node.y! - height / 2}
+            width={width}
+            height={height}
+            opacity={active && !before && !after ? 0.35 : 1}
+          >
+            <button
+              type="button"
+              title={label}
+              aria-label={label}
+              aria-current={id === current ? 'page' : undefined}
+              onMouseEnter={() => setHovered(id)}
+              onMouseLeave={() => setHovered(undefined)}
+              onFocus={() => {
+                setHovered(undefined)
+                setFocused(id)
+              }}
+              onBlur={() => setFocused(undefined)}
+              onClick={() => go({ view: 'job', id })}
+              className={`flex size-full flex-col justify-center gap-1 overflow-hidden rounded-lg border bg-background px-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-3 focus-visible:outline-ring ${border} ${id === active || id === current ? 'border-2' : ''} ${job ? '' : 'border-dashed'}`}
+            >
+              <span className="w-full truncate font-mono text-sm font-semibold">#{id}</span>
+              {job?.name && <span className="w-full truncate text-xs">{job.name}</span>}
+              {job ? (
+                <Status state={job.state} />
+              ) : (
+                <span className="text-xs text-muted-foreground">{unloaded}</span>
+              )}
+            </button>
+          </foreignObject>
+        )
+      })}
+    </DependencyViewport>
   )
 }
