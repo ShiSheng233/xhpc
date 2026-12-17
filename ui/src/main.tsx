@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   AlertCircle,
@@ -94,7 +94,7 @@ function usePreference<T extends string>(key: string, options: readonly T[]) {
   ] as const
 }
 
-function Navigation({ section, go }: { section: Section; go: Navigate }) {
+function Navigation({ section, open }: { section: Section; open: (section: Section) => void }) {
   const t = useText()
   const { setOpenMobile } = useSidebar()
   const [theme, cycle] = usePreference('xhpc.theme', ['system', 'light', 'dark'] as const)
@@ -139,8 +139,7 @@ function Navigation({ section, go }: { section: Section; go: Navigate }) {
                     aria-current={section === key ? 'page' : undefined}
                     onClick={() => {
                       setOpenMobile(false)
-                      if (key === 'files') go({ view: key, path: '~', offset: 0 }, key)
-                      else go(key === 'resources' ? { view: key, kind: 'summary' } : { view: key }, key)
+                      open(key)
                     }}
                   >
                     <Icon />
@@ -201,7 +200,7 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
   const { query } = page
   const pause = useCallback(() => setAuto(false), [setAuto])
   const editing = editor.status !== 'closed'
-  const { data, updated, error, busy, refresh, period } = useView(query, auto, pause, editing)
+  const { data, updated, stale, error, busy, manual, refresh, period } = useView(query, auto, pause, editing)
   const title = editing ? t('编辑文件', 'Edit file') : t(...titles[query.view])
   const running = auto && !editing
   const toggle = running
@@ -211,10 +210,14 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
   useEffect(() => {
     document.title = `${editor.status === 'dirty' ? '* ' : ''}${title} | XJTLU HPC`
   }, [title, editor.status])
-  useEffect(() => {
+  const ready = !!data
+  useLayoutEffect(() => {
     window.scrollTo(0, 0)
     if (history.state) heading.current?.focus({ preventScroll: true })
   }, [])
+  useLayoutEffect(() => {
+    if (ready && page.scroll) window.scrollTo(0, page.scroll)
+  }, [ready, page])
   return (
     <SidebarInset className="min-w-0">
       <header className="sticky top-0 z-10 flex flex-wrap items-center gap-x-2 border-b bg-background px-3 sm:gap-x-3 sm:px-4">
@@ -238,6 +241,12 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
           {'id' in query && ` #${query.id}`}
         </h1>
         <div className="flex h-13 shrink-0 items-center gap-1 sm:gap-2">
+          {updated && !editing && !error && (
+            <span className={`text-xs ${stale ? 'text-amber-700 dark:text-amber-300' : 'hidden text-muted-foreground lg:inline'}`}>
+              {stale ? t('数据可能已过期', 'Possibly stale') : t('更新于', 'Updated')}{' '}
+              <span className="max-sm:hidden">{new Date(updated).toLocaleTimeString()}</span>
+            </span>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -269,14 +278,14 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
             aria-label={t('立即刷新', 'Refresh now')}
             onClick={refresh}
           >
-            <RefreshCw className={busy ? 'motion-safe:animate-spin' : ''} />
+            <RefreshCw className={manual ? 'motion-safe:animate-spin' : ''} />
             <span className="hidden sm:inline">{t('立即刷新', 'Refresh now')}</span>
           </Button>
         </div>
         {cluster && <ClusterLabel {...cluster} />}
       </header>
       <div
-        aria-busy={busy}
+        aria-busy={busy && (!data || manual)}
         className="mx-auto w-full max-w-[1184px] space-y-8 px-4 py-5 sm:px-7 sm:py-6"
       >
         {error && (
@@ -379,6 +388,10 @@ function App() {
     return () => window.removeEventListener('beforeunload', warn)
   }, [status])
   const [page, setPage] = useState(pages.current[0])
+  const sections = useRef<Partial<Record<Section, Page>>>({})
+  useLayoutEffect(() => {
+    if (page.query.view === page.section) sections.current[page.section] = page
+  }, [page])
   useEffect(() => {
     document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'
   }, [language])
@@ -387,22 +400,34 @@ function App() {
       if (e.state === current.current || !pages.current[e.state]) return
       // popstate arrives after traversal. Cancel by restoring the original entry without remounting.
       if (!close()) return history.go(current.current - e.state)
+      pages.current[current.current].scroll = window.scrollY
       current.current = e.state
       setPage(pages.current[e.state])
     }
     window.addEventListener('popstate', back)
     return () => window.removeEventListener('popstate', back)
   }, [close])
-  const go: Navigate = (query, section = page.section) => {
+  const push = useCallback((next: Page) => {
     if (!close()) return
+    pages.current[current.current].scroll = window.scrollY
     const index = ++current.current
-    pages.current.splice(index, Infinity, { query, section })
+    pages.current.splice(index, Infinity, next)
     history.pushState(index, '', '/')
-    setPage(pages.current[index])
+    setPage(next)
+  }, [close])
+  const go: Navigate = useCallback((query, section = page.section) => {
+    push({ query, section })
+  }, [page.section, push])
+  function open(section: Section) {
+    if (page.query.view === section) return
+    const saved = sections.current[section]
+    if (saved) push({ ...saved })
+    else if (section === 'files') go({ view: section, path: '~', offset: 0 }, section)
+    else go(section === 'resources' ? { view: section, kind: 'summary' } : { view: section }, section)
   }
   function replace(query: Query) {
     if (!close()) return
-    const next = { ...page, query }
+    const next = { ...page, query, scroll: 0 }
     pages.current[current.current] = next
     setPage(next)
   }
@@ -410,7 +435,7 @@ function App() {
     <Language.Provider value={language}>
       <TooltipProvider>
         <SidebarProvider>
-          <Navigation section={page.section} go={go} />
+          <Navigation section={page.section} open={open} />
           <Screen
             key={`${current.current}-${JSON.stringify(page.query)}`}
             editor={{ status, setStatus, close }}

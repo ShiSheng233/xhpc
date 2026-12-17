@@ -186,6 +186,17 @@ fn retain_submissions(jobs: &mut Vec<Job>, labels: &groups::Labels, group: Optio
     }));
 }
 
+// A history window or a selected group may omit other locally recorded experiments.
+fn job_list(rows: Vec<Value>, labels: &groups::Labels, dashboard: bool) -> Value {
+    if !dashboard {
+        return Value::Array(rows);
+    }
+    let names: BTreeSet<_> = labels.values().map(groups::Membership::group).collect();
+    let mut result = json!({"groups": names});
+    result["jobs"] = Value::Array(rows);
+    result
+}
+
 impl Queries {
     pub async fn jobs(&self, input: Jobs, source: QuerySource) -> Result<Value, String> {
         let dashboard_list =
@@ -207,7 +218,7 @@ impl Queries {
                 .values()
                 .any(|membership| membership.group() == group)
         {
-            return Ok(Value::Array(Vec::new()));
+            return Ok(job_list(Vec::new(), &labels, dashboard_list));
         }
         let queue = queue_jobs(&self.query("squeue", plan).await?)?;
         let downstream = Downstream::from_queue(&queue);
@@ -294,13 +305,29 @@ impl Queries {
             }
             rows.push(row);
         }
-        Ok(Value::Array(rows))
+        Ok(job_list(rows, &labels, dashboard_list))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_lists_all_local_groups_even_when_no_jobs_match() {
+        let labels: groups::Labels = serde_json::from_value(json!({
+            "8": "train", "9": "train", "10": {"group":"实验", "experiment":{
+                "submitted_at":1, "resources":{}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            job_list(vec![], &labels, true),
+            json!({"jobs":[], "groups":["train", "实验"]})
+        );
+        let job = json!({"id":"9", "group":"train"});
+        assert_eq!(job_list(vec![job.clone()], &labels, false), json!([job]));
+    }
 
     #[test]
     fn matching_dependencies_respects_alternatives_offsets_and_exact_array_tasks() {

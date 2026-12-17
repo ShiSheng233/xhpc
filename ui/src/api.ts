@@ -24,8 +24,12 @@ export type Page = {
   section: Section
   search?: string
   filter?: string
+  partition?: string
   historyPage?: number
   pageSize?: number
+  scroll?: number
+  graph?: { zoom: number; left: number; top: number }
+  collapsed?: boolean
 }
 export type Navigate = (query: Query, section?: Section) => void
 
@@ -115,7 +119,7 @@ export interface Directory {
   offset: number
   next_offset: number
   eof: boolean
-  transfer_host: string | null
+  transfer_host?: string | null
 }
 
 export type Preview = {
@@ -128,7 +132,8 @@ export type Preview = {
 
 export type Data =
   | { view: 'overview'; value: Overview }
-  | { view: 'queue' | 'history' | 'job'; value: Job[] }
+  | { view: 'queue' | 'history'; value: Job[]; groups: string[] }
+  | { view: 'job'; value: Job[] }
   | { view: 'logs'; value: LogChunk }
   | { view: 'resources'; value: Resources }
   | { view: 'transfers'; value: Transfer[] }
@@ -138,6 +143,7 @@ export type Data =
 const token = location.hash.slice(1)
 const jobIds = new Intl.Collator('en', { numeric: true })
 history.replaceState(0, '', '/')
+history.scrollRestoration = 'manual'
 const interval = {
   overview: 5,
   queue: 15,
@@ -224,14 +230,57 @@ function appendLog(previous: LogChunk | undefined, chunk: LogChunk): LogChunk {
   return { ...chunk, text: text.slice(-limit), note }
 }
 
+// The dashboard token and snapshots live only for the lifetime of this document.
+type Snapshot = { data: Data; updated: number }
+const snapshots = new Map<string, Snapshot>()
+
+function cached(key: string) {
+  const entry = snapshots.get(key)
+  return entry && Date.now() - entry.updated < 300_000 ? entry : undefined
+}
+
+function remember(key: string, entry: Snapshot) {
+  const { data, updated } = entry
+  // Details can contain log excerpts. Never reuse file contents or transfer authorization.
+  if (data.view === 'preview' || data.view === 'job' || data.view === 'logs') return
+  snapshots.delete(key)
+  if (snapshots.size >= 16) snapshots.delete(snapshots.keys().next().value!)
+  snapshots.set(key, data.view === 'files'
+    ? { data: { view: 'files', value: { ...data.value, transfer_host: undefined } }, updated }
+    : entry)
+}
+
+// Responses are JSON. Preserve references for unchanged tables and graph inputs.
+function equalJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length && a.every((v, i) => equalJson(v, b[i]))
+  }
+  if (Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) =>
+    equalJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
+}
+
 export function useView(query: Query, auto: boolean, pause: () => void, editing: boolean) {
-  const [data, setData] = useState<Data>()
+  // Screen is keyed by the query. Each mount owns one request and log cursor.
+  const [key] = useState(() => JSON.stringify(query))
+  const [snapshot, setSnapshot] = useState(() => cached(key))
+  const previous = useRef(snapshot?.data)
   const [error, setError] = useState<{ status: number; message?: string }>()
   const [busy, setBusy] = useState(false)
-  const [updated, setUpdated] = useState<number>()
+  const [manual, setManual] = useState(false)
   const refresh = useRef<(manual?: boolean) => void>(() => {})
   const period = interval[query.view]
-  // Each page owns a single request and cursor. Navigation unmounts the page.
+  const updated = snapshot?.updated
+  const [stale, setStale] = useState(false)
+  useEffect(() => {
+    setStale(false)
+    if (!updated || editing) return
+    const timer = window.setTimeout(() => setStale(true), updated + period * 2000 - Date.now())
+    return () => window.clearTimeout(timer)
+  }, [updated, period, editing])
   const log = useRef<LogChunk | undefined>(undefined)
   const automatic = useRef(auto)
   useEffect(() => {
@@ -239,10 +288,10 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
     automatic.current = auto
   }, [auto])
   useEffect(() => {
-    if (editing || !auto || !updated || busy) return
+    if (editing || !auto || (!updated && !error) || busy) return
     const timer = window.setTimeout(() => refresh.current(), period * 1000)
     return () => window.clearTimeout(timer)
-  }, [auto, busy, updated, period, editing])
+  }, [auto, busy, updated, period, editing, error])
   useEffect(() => {
     if (editing) return
     if (!/^[a-f0-9]{32}$/.test(token)) {
@@ -256,12 +305,14 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
       request?.abort()
       request = undefined
       setBusy(false)
+      setManual(false)
     }
     async function load(manual = false) {
       if (document.hidden || request) return
       const controller = new AbortController()
       request = controller
       setBusy(true)
+      setManual(manual)
       // Headers are ASCII only. Keep even Unicode group names out of URLs.
       const fresh = manual && query.view === 'resources'
       const payload = JSON.stringify({ ...query, cursor: log.current?.cursor, refresh: fresh || undefined }).replace(
@@ -273,37 +324,46 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
         if (!response.ok) {
           const message = response.status === 502 ? await response.text() : undefined
           if (!controller.signal.aborted) {
-            if (response.status === 413) {
+            if (response.status === 403 || response.status === 401 || response.status === 413) {
+              snapshots.clear()
               log.current = undefined
-              setData(undefined)
-              setUpdated(undefined)
+              previous.current = undefined
+              setSnapshot(undefined)
             }
             setError({ status: response.status, message })
-            pause()
+            if (response.status < 500) pause()
           }
           return
         }
         const value = await response.json()
         if (controller.signal.aborted) return
+        let data: Data
         if (query.view === 'queue' || query.view === 'history') {
-          value.sort((a: Job, b: Job) => jobIds.compare(b.id, a.id))
-        }
-        if (query.view === 'logs') {
+          value.jobs.sort((a: Job, b: Job) => jobIds.compare(b.id, a.id))
+          data = { view: query.view, value: value.jobs, groups: value.groups }
+        } else if (query.view === 'logs') {
           log.current = appendLog(log.current, value)
-          setData({ view: 'logs', value: log.current })
-        } else setData({ view: query.view, value })
-        setUpdated(Date.now())
+          data = { view: 'logs', value: log.current }
+        } else {
+          if (query.view === 'files') value.transfer_host ??= null
+          data = { view: query.view, value }
+        }
+        if (previous.current && equalJson(previous.current, data)) data = previous.current
+        previous.current = data
+        const entry = { data, updated: Date.now() }
+        remember(key, entry)
+        setSnapshot(entry)
         setError(undefined)
       } catch {
         if (!controller.signal.aborted) {
           setError({ status: 0 })
-          pause()
         }
       } finally {
         if (!controller.signal.aborted) firstLoad = false
         if (request === controller) {
           request = undefined
           setBusy(false)
+          setManual(false)
         }
       }
     }
@@ -312,14 +372,19 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
       if (document.hidden) stop()
       else if (automatic.current || firstLoad) void load()
     }
+    const online = () => {
+      if (automatic.current) void load()
+    }
     void load()
     document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('online', online)
     window.addEventListener('pagehide', stop)
     return () => {
       stop()
       document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('online', online)
       window.removeEventListener('pagehide', stop)
     }
-  }, [query, pause, editing])
-  return { data, busy, error, updated, period, refresh: () => refresh.current(true) }
+  }, [query, pause, editing, key])
+  return { data: snapshot?.data, busy, manual, error, updated, stale, period, refresh: () => refresh.current(true) }
 }
