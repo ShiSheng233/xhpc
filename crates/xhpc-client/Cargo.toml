@@ -20,6 +20,7 @@ ignore.workspace = true
 hex.workspace = true
 sha2.workspace = true
 schemars.workspace = true
+shell-words.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

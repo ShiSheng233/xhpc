@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 use xhpc_slurm::jobs::validate_job_id;
 
-use super::{MAX_OUTPUT, Queries, TIMEOUT, check_result, files::Read};
+use super::{MAX_OUTPUT, Queries, TIMEOUT, check_result, experiment::sbatch_option, files::Read};
 use crate::{Plan, api::Logs};
 
 // Use a different separator from the one allowed in ordinary job names and
@@ -25,6 +25,7 @@ const ACCOUNTING: [(&str, &str); 11] = [
 #[derive(Debug)]
 pub(super) struct Info {
     source: &'static str,
+    interactive: bool,
     fields: BTreeMap<String, String>,
 }
 
@@ -32,7 +33,33 @@ fn present(value: &str) -> bool {
     !matches!(value, "" | "(null)" | "None" | "Unknown" | "N/A")
 }
 
-fn accounting(text: &str, with_paths: bool) -> Result<HashMap<String, Info>, String> {
+#[derive(Clone, Copy, PartialEq)]
+enum LogFields {
+    Paths,
+    SubmitLine,
+    None,
+}
+
+// SubmitLine may contain environment variables, script arguments and wrap
+// bodies. Keep only sbatch's output options and never execute the command.
+fn log_options<'a>(mut args: impl Iterator<Item = &'a str>, fields: &mut BTreeMap<String, String>) {
+    while let Some(arg) = args.next() {
+        let Some((option, value)) = sbatch_option(arg, &mut args) else {
+            break;
+        };
+        let key = match option {
+            "output" => "StdOut",
+            "error" => "StdErr",
+            "wrap" => break,
+            _ => continue,
+        };
+        if let Some(path) = value.filter(|v| present(v) && !v.chars().any(char::is_control)) {
+            fields.insert(key.into(), path.into());
+        }
+    }
+}
+
+fn accounting(text: &str, logs: LogFields) -> Result<HashMap<String, Info>, String> {
     let mut indexed = HashMap::new();
     for line in text.lines().filter(|line| !line.is_empty()) {
         let mut parts = line.split('\x1f');
@@ -40,16 +67,28 @@ fn accounting(text: &str, with_paths: bool) -> Result<HashMap<String, Info>, Str
         if id.contains('.') {
             continue;
         }
-        validate_job_id(id)?;
+        validate_job_id(id).map_err(|_| "invalid job ID in sacct metadata")?;
         let mut fields = BTreeMap::new();
         for key in ACCOUNTING[1..].iter().map(|(_, key)| *key).chain(
             ["StdOut", "StdErr"]
                 .into_iter()
-                .take(if with_paths { 2 } else { 0 }),
+                .take(if logs == LogFields::Paths { 2 } else { 0 }),
         ) {
             let value = parts.next().ok_or("incomplete sacct job metadata")?;
             if present(value) {
                 fields.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        let mut interactive = false;
+        if logs == LogFields::SubmitLine {
+            let line = parts.next().ok_or("missing sacct SubmitLine")?;
+            if let Ok(words) = shell_words::split(line) {
+                let mut args = words.iter().map(String::as_str);
+                match args.next().and_then(|cmd| cmd.rsplit('/').next()) {
+                    Some("sbatch") => log_options(args, &mut fields),
+                    Some("srun" | "srun-" | "salloc") => interactive = true,
+                    _ => {}
+                }
             }
         }
         if parts.next().is_some() {
@@ -59,11 +98,43 @@ fn accounting(text: &str, with_paths: bool) -> Result<HashMap<String, Info>, Str
             id.to_owned(),
             Info {
                 source: "sacct",
+                interactive,
                 fields,
             },
         );
     }
     Ok(indexed)
+}
+
+// Only read the directive header of the archived script. Command-line options
+// and recorded paths take precedence, even when only one stream was set.
+fn script_paths(text: &str, records: &mut HashMap<String, Info>) {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(id) = line.strip_prefix("Batch Script for ") else {
+            continue;
+        };
+        let Some(info) = records.get_mut(id.trim()) else {
+            continue;
+        };
+        if lines.next_if(|line| line.starts_with("----")).is_none() {
+            continue;
+        }
+        let mut paths = BTreeMap::new();
+        while let Some(line) =
+            lines.next_if(|s| s.trim().is_empty() || s.trim_start().starts_with('#'))
+        {
+            if let Some(options) = line.trim_start().strip_prefix("#SBATCH")
+                && options.starts_with(char::is_whitespace)
+                && let Ok(words) = shell_words::split(options)
+            {
+                log_options(words.iter().map(String::as_str), &mut paths);
+            }
+        }
+        for (key, value) in paths {
+            info.fields.entry(key).or_insert(value);
+        }
+    }
 }
 
 fn control(text: &str, id: &str) -> Result<Option<Info>, String> {
@@ -143,6 +214,7 @@ fn control(text: &str, id: &str) -> Result<Option<Info>, String> {
     }
     Ok(Some(Info {
         source: "scontrol",
+        interactive: false,
         fields,
     }))
 }
@@ -207,6 +279,8 @@ impl Info {
         };
         let path = if let Some(value) = pattern {
             self.expand(id, value)?
+        } else if self.interactive {
+            return Err("Interactive allocation has no recorded sbatch log file".into());
         } else {
             format!("slurm-{id}.out")
         };
@@ -222,11 +296,14 @@ impl Info {
         ))
     }
 
-    fn missing_log(&self, path: &str, stream: &str) -> Result<Value, String> {
+    fn missing_log(&self, path: &str, stream: &str, guessed: bool) -> Result<Value, String> {
         match self.get("JobState") {
             Some("PENDING" | "CONFIGURING" | "RUNNING") => Ok(json!({
                 "waiting":true, "path":path, "cursor":"", "text":"", "eof":true, "reset":false
             })),
+            _ if guessed => Err(format!(
+                "{stream} log not found at the default path {path:?}. Check the job's #SBATCH output and error directives."
+            )),
             _ => Err(format!("{stream} log not found at {path:?}")),
         }
     }
@@ -267,7 +344,7 @@ impl Queries {
             .map(|(key, _)| *key)
             .collect::<Vec<_>>()
             .join(",");
-        for with_paths in [true, false] {
+        for logs in [LogFields::Paths, LogFields::SubmitLine, LogFields::None] {
             let mut args = Vec::from(
                 [
                     "sacct",
@@ -279,7 +356,11 @@ impl Queries {
                 ]
                 .map(String::from),
             );
-            let suffix = if with_paths { ",StdOut,StdErr" } else { "" };
+            let suffix = match logs {
+                LogFields::Paths => ",StdOut,StdErr",
+                LogFields::SubmitLine => ",SubmitLine",
+                LogFields::None => "",
+            };
             args.extend([
                 format!("--format={fields}{suffix}"),
                 "--jobs".into(),
@@ -289,21 +370,47 @@ impl Queries {
                 .login
                 .run(&Plan::query(&args)?, None, TIMEOUT, MAX_OUTPUT)
                 .await?;
-            if output.exit_code != 0
-                && with_paths
-                && output.stderr.to_ascii_lowercase().contains("invalid field")
-                && (output.stderr.to_ascii_lowercase().contains("stdout")
-                    || output.stderr.to_ascii_lowercase().contains("stderr"))
-            {
-                continue;
+            if output.exit_code != 0 {
+                let error = output.stderr.to_ascii_lowercase();
+                let unsupported = match logs {
+                    LogFields::Paths => error.contains("stdout") || error.contains("stderr"),
+                    LogFields::SubmitLine => error.contains("submitline"),
+                    LogFields::None => false,
+                };
+                if unsupported && error.contains("invalid field") {
+                    continue;
+                }
             }
             check_result("sacct", &output)?;
             if output.stdout_truncated {
                 return Err("sacct job metadata truncated. Narrow the selection.".into());
             }
-            return accounting(&output.stdout, with_paths);
+            let mut records = accounting(&output.stdout, logs)?;
+            let missing: Vec<_> = records
+                .iter()
+                .filter(|(_, info)| {
+                    !info.interactive
+                        && (info.get("StdOut").is_none() || info.get("StdErr").is_none())
+                })
+                .map(|(id, _)| id.as_str())
+                .collect();
+            if !missing.is_empty() {
+                let plan = Plan::query(&[
+                    "sacct".into(),
+                    "--batch-script".into(),
+                    "--jobs".into(),
+                    missing.join(","),
+                ])?;
+                // Script retention is optional. Do not lose valid accounting
+                // data when the cluster doesn't provide archived scripts.
+                let scripts = self.login.run(&plan, None, TIMEOUT, MAX_OUTPUT).await?;
+                if scripts.exit_code == 0 && !scripts.stdout_truncated {
+                    script_paths(&scripts.stdout, &mut records);
+                }
+            }
+            return Ok(records);
         }
-        unreachable!("only the first format permits a fallback")
+        unreachable!("the base format always returns a result")
     }
 
     pub(super) async fn control_info(&self, id: &str) -> Result<Option<Info>, String> {
@@ -361,10 +468,13 @@ impl Queries {
             .await
             .map_err(|e| format!("cannot read {stream} log {path:?}: {e}"))?;
         if result["missing"] == true {
-            result = info.missing_log(&path, stream)?;
+            result = info.missing_log(&path, stream, guessed)?;
         }
         result["stream"] = stream.into();
         result["id"] = id.into();
+        if info.get("StdErr").is_none() || info.get("StdErr") == info.get("StdOut") {
+            result["combined"] = true.into();
+        }
         if guessed {
             result["warning"] = DEFAULT_WARNING.into();
         }
@@ -427,7 +537,7 @@ mod tests {
             let info = control(&format!("JobId=19 JobState={state}"), "19")
                 .unwrap()
                 .unwrap();
-            let result = info.missing_log("/sample/out", "stdout");
+            let result = info.missing_log("/sample/out", "stdout", true);
             if matches!(state, "PENDING" | "CONFIGURING" | "RUNNING") {
                 let chunk = result.unwrap();
                 assert_eq!(chunk["waiting"], true);
@@ -471,15 +581,97 @@ mod tests {
             "",
         ]
         .join("\x1f");
-        let history = accounting(&text, true).unwrap();
+        let history = accounting(&text, LogFields::Paths).unwrap();
         assert_eq!(
             history["45_0"].path("45_0", "stderr").unwrap(),
             ("/mock/root/foo|bar-46-0.txt".into(), false)
         );
-        let legacy = accounting(text.split("\x1f%x").next().unwrap(), false).unwrap();
+        let legacy = accounting(text.split("\x1f%x").next().unwrap(), LogFields::None).unwrap();
         assert_eq!(
             legacy["45_0"].path("45_0", "stdout").unwrap(),
             ("/mock/root/slurm-45_0.out".into(), true)
         );
+    }
+
+    #[test]
+    fn legacy_accounting_recovers_sbatch_paths_without_exposing_arguments() {
+        let row = [
+            "42", "42", "user", "train", "/work", "node", "start", "end", "lab", "qos", "gpu",
+        ]
+        .join("\x1f");
+        for (line, out, err) in [
+            (
+                "sbatch --parsable -J train -p gpu -t 00:25:00 -o logs/%j_%x.log --export=TOKEN=secret run.slurm -e secret",
+                "logs/42_train.log",
+                "logs/42_train.log",
+            ),
+            (
+                "/bin/sbatch --output='my logs/%j' -eerr-%j run.sh",
+                "my logs/42",
+                "err-42",
+            ),
+            (
+                "sbatch -oignored -oout --error error.log run.sh",
+                "out",
+                "error.log",
+            ),
+            ("sbatch --error=err run.sh", "slurm-42.out", "err"),
+            ("sbatch run.sh -o secret", "slurm-42.out", "slurm-42.out"),
+            (
+                "sbatch --wrap 'echo -e secret'",
+                "slurm-42.out",
+                "slurm-42.out",
+            ),
+        ] {
+            let history = accounting(&format!("{row}\x1f{line}"), LogFields::SubmitLine).unwrap();
+            let details = history["42"].details("42");
+            assert_eq!(details["stdout"], format!("/work/{out}"));
+            assert_eq!(details["stderr"], format!("/work/{err}"));
+            assert_eq!(details["warning"].is_string(), out == "slurm-42.out");
+            assert!(!details.to_string().contains("secret"));
+        }
+    }
+
+    #[test]
+    fn archived_directives_fill_only_missing_paths_before_the_first_command() {
+        let record = |id: &str, line: &str| {
+            [
+                id, id, "user", "train", "/work", "node", "start", "end", "lab", "qos", "gpu", line,
+            ]
+            .join("\x1f")
+        };
+        let text = [
+            record("42", "sbatch -o cli-%j"),
+            record("43_2", "sbatch"),
+            record("44", "srun- bash"),
+        ]
+        .join("\n");
+        let mut history = accounting(&text, LogFields::SubmitLine).unwrap();
+        script_paths(
+            "Batch Script for 42
+--------
+#!/bin/bash
+#SBATCH -o ignored -e 'errors/%j err'
+echo secret
+#SBATCH -e secret
+Batch Script for 43_2
+--------
+# comment
+
+  #SBATCH --output=quality/%A_%a.log
+run
+Batch Script for 44
+--------
+NONE\n",
+            &mut history,
+        );
+        let first = history["42"].details("42");
+        assert_eq!(first["stdout"], "/work/cli-42");
+        assert_eq!(first["stderr"], "/work/errors/42 err");
+        assert!(!first.to_string().contains("secret"));
+        let array = history["43_2"].details("43_2");
+        assert_eq!(array["stdout"], "/work/quality/43_2.log");
+        assert_eq!(array["stderr"], array["stdout"]);
+        assert!(history["44"].path("44", "stdout").is_err());
     }
 }

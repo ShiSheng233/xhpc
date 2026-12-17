@@ -91,54 +91,14 @@ impl Experiment {
                 }
                 break;
             }
-            let (option, attached) = if let Some(long) = arg.strip_prefix("--") {
-                long.split_once('=')
-                    .map_or((long, None), |(k, v)| (k, Some(v)))
-            } else {
-                let Some(short) = arg.get(1..2) else { break };
-                let key = match short {
-                    "a" => "array",
-                    "A" => "account",
-                    "c" => "cpus-per-task",
-                    "C" => "constraint",
-                    "d" => "dependency",
-                    "G" => "gpus",
-                    "n" => "ntasks",
-                    "N" => "nodes",
-                    "p" => "partition",
-                    "q" => "qos",
-                    "t" => "time",
-                    "w" => "nodelist",
-                    "D" => "chdir",
-                    "e" => "error",
-                    "i" => "input",
-                    "J" => "job-name",
-                    "o" => "output",
-                    "x" => "exclude",
-                    _ => break,
-                };
-                (key, (arg.len() > 2).then_some(&arg[2..]))
-            };
-            match option {
-                "exclusive" | "hold" | "parsable" | "requeue" | "no-requeue" | "wait" => continue,
-                "wrap" | "export" | "export-file" | "job-name" | "chdir" | "output" | "error"
-                | "input" | "exclude" | "comment" | "mail-user" | "mail-type" => {
-                    wrapped |= option == "wrap";
-                    if attached.is_none() {
-                        args.next();
-                    }
-                    continue;
-                }
-                "dependency" | "array" | "account" | "cpus-per-task" | "cpus-per-gpu"
-                | "constraint" | "gpus" | "gpus-per-node" | "gpus-per-task" | "gres" | "mem"
-                | "mem-per-cpu" | "mem-per-gpu" | "nodes" | "ntasks" | "ntasks-per-node"
-                | "nodelist" | "partition" | "qos" | "time" => {}
-                _ if attached.is_some() => continue,
-                _ => break,
-            }
-            let Some(value) = attached.or_else(|| args.next()) else {
+            let Some((option, value)) = sbatch_option(arg, &mut args) else {
                 break;
             };
+            wrapped |= option == "wrap";
+            let Some(value) = value else { continue };
+            if matches!(option, "output" | "error") {
+                continue;
+            }
             if value.is_empty()
                 || value.starts_with('-')
                 || value.contains('=')
@@ -153,6 +113,57 @@ impl Experiment {
             }
         }
     }
+}
+
+// Share option boundaries with sacct SubmitLine parsing. Consume private
+// arguments without returning their values. Stop at unknown arity.
+pub(super) fn sbatch_option<'a>(
+    arg: &'a str,
+    args: &mut impl Iterator<Item = &'a str>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let (option, attached) = if let Some(long) = arg.strip_prefix("--") {
+        long.split_once('=')
+            .map_or((long, None), |(k, v)| (k, Some(v)))
+    } else {
+        let short = arg.strip_prefix('-')?;
+        let key = match short.get(..1)? {
+            "a" => "array",
+            "A" => "account",
+            "c" => "cpus-per-task",
+            "C" => "constraint",
+            "d" => "dependency",
+            "G" => "gpus",
+            "n" => "ntasks",
+            "N" => "nodes",
+            "p" => "partition",
+            "q" => "qos",
+            "t" => "time",
+            "w" => "nodelist",
+            "D" => "chdir",
+            "e" => "error",
+            "i" => "input",
+            "J" => "job-name",
+            "o" => "output",
+            "x" => "exclude",
+            _ => return None,
+        };
+        (key, (short.len() > 1).then_some(&short[1..]))
+    };
+    let value = match option {
+        "exclusive" | "hold" | "parsable" | "requeue" | "no-requeue" | "wait" => None,
+        "wrap" | "export" | "export-file" | "job-name" | "chdir" | "input" | "exclude"
+        | "comment" | "mail-user" | "mail-type" => {
+            attached.or_else(|| args.next())?;
+            None
+        }
+        "output" | "error" | "dependency" | "array" | "account" | "cpus-per-task"
+        | "cpus-per-gpu" | "constraint" | "gpus" | "gpus-per-node" | "gpus-per-task" | "gres"
+        | "mem" | "mem-per-cpu" | "mem-per-gpu" | "nodes" | "ntasks" | "ntasks-per-node"
+        | "nodelist" | "partition" | "qos" | "time" => Some(attached.or_else(|| args.next())?),
+        _ if attached.is_some() => None,
+        _ => return None,
+    };
+    Some((option, value))
 }
 
 #[cfg(test)]
