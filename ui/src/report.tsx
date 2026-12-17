@@ -72,7 +72,11 @@ function Accounting({ data }: { data: Usage }) {
         <details>
           <summary className="cursor-pointer">{t('GPU 峰值', 'GPU peaks')}</summary>
           {data.gpu_tres.map(step => (
-            <p key={step.id} className="mt-2 font-mono text-xs wrap-anywhere">{step.id} · gpumem {step.gpumem ?? '—'} · gpuutil {step.gpuutil ?? '—'}</p>
+            <p key={step.id} className="mt-2 flex flex-wrap gap-x-3 font-mono text-xs wrap-anywhere">
+              <span>{step.id}</span>
+              <span>gpumem {step.gpumem ?? '—'}</span>
+              <span>gpuutil {step.gpuutil ?? '—'}</span>
+            </p>
           ))}
         </details>
       )}
@@ -96,14 +100,14 @@ function QueueReason({ data }: { data: Diagnosis }) {
       {!!hasDetails && (
         <details className="space-y-1 text-muted-foreground">
           <summary className="cursor-pointer hover:text-foreground">{t('详细信息', 'Details')}</summary>
-          {data.estimated_start && <p>{t('预计开始', 'Estimated start')} · {data.estimated_start}</p>}
-          {data.qos && <p>QoS {data.qos} · {t('本人运行中', 'Your running jobs')} {data.running_same_qos}</p>}
-          {data.upstream.length > 0 && <p>{t('上游作业', 'Upstream')} · {data.upstream.map(job => `${job.id} (${job.state})`).join(', ')}</p>}
+          {data.estimated_start && <p>{t('预计开始', 'Estimated start')} {data.estimated_start}</p>}
+          {data.qos && <p>QoS {data.qos} <span className="ml-2">{t('本人运行中', 'Your running jobs')} {data.running_same_qos}</span></p>}
+          {data.upstream.length > 0 && <p>{t('上游作业', 'Upstream')} {data.upstream.map(job => `${job.id} (${job.state})`).join(', ')}</p>}
           {data.matching_partitions.map((row, i) => (
-            <p key={i}>{row.name} ({row.availability}) · {t('空闲节点', 'Idle nodes')} {row.nodes.idle ?? '—'} / {row.nodes.total ?? '—'}</p>
+            <p key={i}>{row.name} ({row.availability}) <span className="ml-2">{t('空闲节点', 'Idle nodes')} {row.nodes.idle ?? '—'} / {row.nodes.total ?? '—'}</span></p>
           ))}
-          {data.gpu_request && <p>{t('GPU 申请', 'GPU request')} · {data.gpu_request}</p>}
-          {data.gpu_partitions.length > 0 && <p>{t('GPU 配置（不代表可用）', 'GPU configuration (availability varies)')} · {data.gpu_partitions.map(p => `${p.partition} (${p.gres})`).join(', ')}</p>}
+          {data.gpu_request && <p>{t('GPU 申请', 'GPU request')} {data.gpu_request}</p>}
+          {data.gpu_partitions.length > 0 && <p>{t('GPU 配置（不代表可用）', 'GPU configuration (availability varies)')} {data.gpu_partitions.map(p => `${p.partition} (${p.gres})`).join(', ')}</p>}
           {data.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
         </details>
       )}

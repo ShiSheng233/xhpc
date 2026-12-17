@@ -163,7 +163,7 @@ private struct NotificationSettings: Encodable, Equatable {
         completed.state = transfers ? .on : .off
         let low = NSButton(checkboxWithTitle: "Storage or file count at 90%", target: nil, action: nil)
         low.state = quota ? .on : .off
-        let note = NSTextField(labelWithString: "Jobs checked every minute · Quota every 15 minutes\nNotifications stop when you quit.")
+        let note = NSTextField(labelWithString: "Jobs checked every minute, quota every 15 minutes.\nNotifications stop when you quit.")
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.textColor = .secondaryLabelColor
         note.maximumNumberOfLines = 2

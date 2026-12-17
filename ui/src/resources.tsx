@@ -108,7 +108,7 @@ export function ResourcesPanel({
             onChange={(event) => setSearch(event.target.value)}
           />
           <SchoolLink path="grafana/d/fb5fb1b6-1c62-4edd-a62a-f90aea0f940f/for-hpc-ai-agent?orgId=1">
-            {t('公共资源监控', 'Public resources')} · Grafana
+            {t('公共资源监控', 'Public resources')} (Grafana)
           </SchoolLink>
         </div>
       </div>

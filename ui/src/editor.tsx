@@ -71,7 +71,7 @@ function Pane({ pane, title }: { pane: CodePane; title: string }) {
     <section className="min-w-0 space-y-2" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>{title}</span>
-        <span>UTF-8{format.bom && ' BOM'} · {format.label === 'mixed' ? t('混合换行', 'Mixed EOL') : format.label}</span>
+        <span>UTF-8{format.bom && ' BOM'} <span className="ml-1">{format.label === 'mixed' ? t('混合换行', 'Mixed EOL') : format.label}</span></span>
       </div>
       <div ref={host} className="overflow-hidden rounded-lg border focus-within:border-ring" />
     </section>

@@ -534,7 +534,7 @@ export function JobDetails({ job, campus, go, section }: {
         <div className="ml-auto flex flex-wrap gap-2">
           {schoolJob && job.state !== 'PENDING' && (
             <SchoolLink path={`Prometheus-${campus}/getJobUrl?id=${jobId}`}>
-              {t('作业监控', 'Job metrics')} · Grafana
+              {t('作业监控', 'Job metrics')} (Grafana)
             </SchoolLink>
           )}
           {schoolJob && (
