@@ -4,7 +4,7 @@ members = ["crates/xhpc", "crates/xhpc-client", "crates/xhpc-config", "crates/xh
 default-members = ["crates/xhpc"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "LGPL-3.0-only"
 publish = false

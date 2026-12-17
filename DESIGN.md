@@ -46,7 +46,7 @@ cargo run -- daemon stop
 ```sh
 make linux
 mkdir -p ~/.local
-tar -xzf target/release/xhpc-0.1.1-linux-$(uname -m).tar.gz -C ~/.local
+tar -xzf target/release/xhpc-0.2.0-linux-$(uname -m).tar.gz -C ~/.local
 ```
 
 将 `~/.local/bin` 加入 `PATH`。默认由首次需要服务的命令启动 daemon。MCP 使用 `~/.local/bin/xhpc` 的完整绝对路径。若要改由 systemd 管理，先用 `xhpc daemon stop` 停止同一配置的已有实例。使用 SSH Agent 时需在用户服务环境中提供 `SSH_AUTH_SOCK`。
