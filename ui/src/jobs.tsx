@@ -593,17 +593,10 @@ export function Logs({ stream, change, chunk, refresh, busy }: LogProps) {
           <code className="text-xs wrap-anywhere">{chunk.path}</code>
           {chunk.waiting && (
             <p role="status" className="mt-3 text-muted-foreground">
-              {t('正在等待作业创建日志文件。', 'Waiting for the job to create its log file.')}
+              {t('等待日志生成', 'Waiting for log file')}
             </p>
           )}
-          {chunk.warning && (
-            <p>
-              {t(
-                '调度器未记录路径，当前使用默认文件名。',
-                'No path recorded by Slurm. Using the default filename.',
-              )}
-            </p>
-          )}
+          {chunk.warning && <p>{t('使用默认日志路径', 'Using the default log path')}</p>}
           {chunk.note && (
             <p role="status">
               {chunk.note === 'reset'

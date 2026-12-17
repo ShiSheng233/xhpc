@@ -70,36 +70,43 @@ function Accounting({ data }: { data: Usage }) {
       </dl>
       {data.gpu_tres.length > 0 && (
         <details>
-          <summary className="cursor-pointer">{t('GPU 任务峰值（Slurm 原始值）', 'Per-task GPU peaks (Slurm values)')}</summary>
+          <summary className="cursor-pointer">{t('GPU 峰值', 'GPU peaks')}</summary>
           {data.gpu_tres.map(step => (
             <p key={step.id} className="mt-2 font-mono text-xs wrap-anywhere">{step.id} · gpumem {step.gpumem ?? '—'} · gpuutil {step.gpuutil ?? '—'}</p>
           ))}
         </details>
       )}
-      <p className="text-xs text-muted-foreground">
-        {data.finished ? t('— 表示 Slurm 未提供可用数据。', '— indicates unavailable accounting data.') : t('记账尚未结束，CPU 效率将在作业结束后计算。', 'Accounting is provisional. CPU efficiency is calculated after completion.')}
-      </p>
+      {!data.finished && (
+        <p className="text-xs text-muted-foreground">
+          {t('作业结束后计算 CPU 效率', 'CPU efficiency is calculated when the job ends.')}
+        </p>
+      )}
     </div>
   )
 }
 
 function QueueReason({ data }: { data: Diagnosis }) {
   const t = useText()
+  const hasDetails = data.estimated_start || data.qos || data.upstream.length ||
+    data.matching_partitions.length || data.gpu_request || data.gpu_partitions.length || data.warnings.length
   return (
     <div className="space-y-2 rounded-lg border p-4 wrap-anywhere">
       <p className="font-medium">{data.reason && <code className="mr-2">{data.reason}</code>}{t(data.explanation_zh, data.explanation)}</p>
       <p>{t(data.advice_zh, data.advice)}</p>
-      <div className="space-y-1 text-muted-foreground">
-        {data.estimated_start && <p>{t('预计开始', 'Estimated start')} · {data.estimated_start}</p>}
-        {data.qos && <p>QoS {data.qos} · {t('本人运行中', 'Your running jobs')} {data.running_same_qos}</p>}
-        {data.upstream.length > 0 && <p>{t('上游作业', 'Upstream')} · {data.upstream.map(job => `${job.id} (${job.state})`).join(', ')}</p>}
-        {data.matching_partitions.map((row, i) => (
-          <p key={i}>{row.name} ({row.availability}) · {t('空闲节点', 'Idle nodes')} {row.nodes.idle ?? '—'} / {row.nodes.total ?? '—'}</p>
-        ))}
-        {data.gpu_request && <p>{t('GPU 申请', 'GPU request')} · {data.gpu_request}</p>}
-        {data.gpu_partitions.length > 0 && <p>{t('GPU 配置（不代表可用）', 'GPU configuration (availability varies)')} · {data.gpu_partitions.map(p => `${p.partition} (${p.gres})`).join(', ')}</p>}
-        {data.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
-      </div>
+      {!!hasDetails && (
+        <details className="space-y-1 text-muted-foreground">
+          <summary className="cursor-pointer hover:text-foreground">{t('详细信息', 'Details')}</summary>
+          {data.estimated_start && <p>{t('预计开始', 'Estimated start')} · {data.estimated_start}</p>}
+          {data.qos && <p>QoS {data.qos} · {t('本人运行中', 'Your running jobs')} {data.running_same_qos}</p>}
+          {data.upstream.length > 0 && <p>{t('上游作业', 'Upstream')} · {data.upstream.map(job => `${job.id} (${job.state})`).join(', ')}</p>}
+          {data.matching_partitions.map((row, i) => (
+            <p key={i}>{row.name} ({row.availability}) · {t('空闲节点', 'Idle nodes')} {row.nodes.idle ?? '—'} / {row.nodes.total ?? '—'}</p>
+          ))}
+          {data.gpu_request && <p>{t('GPU 申请', 'GPU request')} · {data.gpu_request}</p>}
+          {data.gpu_partitions.length > 0 && <p>{t('GPU 配置（不代表可用）', 'GPU configuration (availability varies)')} · {data.gpu_partitions.map(p => `${p.partition} (${p.gres})`).join(', ')}</p>}
+          {data.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+        </details>
+      )}
     </div>
   )
 }
