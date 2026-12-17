@@ -216,7 +216,7 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
   const [error, setError] = useState<{ status: number; message?: string }>()
   const [busy, setBusy] = useState(false)
   const [updated, setUpdated] = useState<number>()
-  const refresh = useRef<() => void>(() => {})
+  const refresh = useRef<(manual?: boolean) => void>(() => {})
   const period = interval[query.view]
   // Each page owns a single request and cursor. Navigation unmounts the page.
   const log = useRef<LogChunk | undefined>(undefined)
@@ -244,13 +244,14 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
       request = undefined
       setBusy(false)
     }
-    async function load() {
+    async function load(manual = false) {
       if (document.hidden || request) return
       const controller = new AbortController()
       request = controller
       setBusy(true)
       // Headers are ASCII only. Keep even Unicode group names out of URLs.
-      const payload = JSON.stringify({ ...query, cursor: log.current?.cursor }).replace(
+      const fresh = manual && query.view === 'resources'
+      const payload = JSON.stringify({ ...query, cursor: log.current?.cursor, refresh: fresh || undefined }).replace(
         /[^\x20-\x7e]/g,
         (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
       )
@@ -304,5 +305,5 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
       window.removeEventListener('pagehide', stop)
     }
   }, [query, pause, editing])
-  return { data, busy, error, updated, period, refresh: () => refresh.current() }
+  return { data, busy, error, updated, period, refresh: () => refresh.current(true) }
 }

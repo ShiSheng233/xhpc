@@ -1,6 +1,13 @@
-use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
-use super::{MAX_OUTPUT, Queries, TIMEOUT, check_result};
+use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
+
+use super::{MAX_OUTPUT, Queries, TIMEOUT, check_query, check_result};
 use crate::{Output, Plan, api::ResourceQuery};
 
 const PARTITIONS: [&str; 3] = ["sinfo", "--noheader", "--format=%P|%a|%l|%F|%N"];
@@ -10,6 +17,66 @@ const NODES: [&str; 4] = [
     "--Node",
     "--format=%N|%R|%T|%C|%m|%G|%E",
 ];
+
+const SPEC_TTL: Duration = Duration::from_secs(600);
+const SUMMARY_TTL: Duration = Duration::from_secs(30);
+
+type Report = Arc<AsyncMutex<Option<(Instant, Output)>>>;
+
+// One cache per SSH session. Each command has its own lock so concurrent
+// readers share a fetch without blocking unrelated QoS or GPU lookups.
+#[derive(Default)]
+pub(crate) struct ResourceCache(Mutex<VecDeque<(String, Report)>>);
+
+impl ResourceCache {
+    fn report(&self, command: &str) -> Report {
+        let mut reports = self.0.lock().unwrap();
+        if let Some((_, report)) = reports.iter().find(|(key, _)| key == command) {
+            return report.clone();
+        }
+        if reports.len() == 16 {
+            reports.pop_front();
+        }
+        let report = Report::default();
+        reports.push_back((command.to_owned(), report.clone()));
+        report
+    }
+
+    async fn read<T>(
+        &self,
+        command: &str,
+        ttl: Duration,
+        fetch: impl Future<Output = Result<Output, String>>,
+        select: impl FnOnce(&Output) -> Result<(T, bool), String>,
+    ) -> Result<T, String> {
+        let report = self.report(command);
+        let mut entry = report.lock().await;
+        if let Some((saved, output)) = entry.as_ref()
+            && saved.elapsed() < ttl
+        {
+            return select(output).map(|(value, _)| value);
+        }
+        *entry = None;
+        let output = fetch.await?;
+        let (value, complete) = select(&output)?;
+        if complete
+            && output.stderr.is_empty()
+            && !output.stderr_truncated
+            && output.stdout.len() <= 256 * 1024
+        {
+            *entry = Some((Instant::now(), output));
+        }
+        Ok(value)
+    }
+}
+
+fn summary_ttl(kind: &str) -> Duration {
+    match kind {
+        "accounts" | "qos" => SPEC_TTL,
+        "quota" => Duration::ZERO,
+        _ => SUMMARY_TTL,
+    }
+}
 
 // slurm-tool may itself call command-line utilities. Pass only a single QoS
 // identifier to it. Name filters are applied locally, never sent as options.
@@ -115,7 +182,7 @@ fn summary(
     kind: &str,
     name: Option<&str>,
     qos: Option<&str>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     // The site's no-argument wrapper can exit 1 after printing all three tables.
     // Never apply that convention to sinfo, slurm-tool -q, or incomplete reports.
     let report_exit = output.exit_code == 1
@@ -192,12 +259,11 @@ fn summary(
             }
         }
     }
-    if report_exit
-        && (accounts.is_empty()
-            || policies.is_empty()
-            || quota.is_empty()
-            || !result["user"].is_string())
-    {
+    let complete = !accounts.is_empty()
+        && !policies.is_empty()
+        && !quota.is_empty()
+        && result["user"].is_string();
+    if report_exit && !complete {
         return Err(
             "slurm-tool failed (exit 1) without a complete account, QoS and storage report".into(),
         );
@@ -219,7 +285,7 @@ fn summary(
             result[key] = Value::Array(rows);
         }
     }
-    Ok(())
+    Ok(complete)
 }
 
 fn append_raw(raw: &mut String, text: &str) {
@@ -304,22 +370,69 @@ pub fn resource_plans(input: &ResourceQuery) -> Result<Vec<Plan>, String> {
 }
 
 impl Queries {
+    async fn resource_report<T>(
+        &self,
+        plan: &Plan,
+        ttl: Duration,
+        select: impl FnOnce(&Output) -> Result<(T, bool), String>,
+    ) -> Result<T, String> {
+        plan.authorize(&self.login.config().permissions)?;
+        let cache = self.login.resource_cache().await;
+        let fetch = self.login.run(plan, None, TIMEOUT, MAX_OUTPUT);
+        cache.read(plan.preview(), ttl, fetch, select).await
+    }
+
+    pub(super) async fn gpu_inventory<T>(
+        &self,
+        select: impl FnOnce(&str) -> T,
+    ) -> Result<T, String> {
+        let plan = Plan::query(&["sinfo".into(), "--noheader".into(), "--format=%P|%G".into()])?;
+        self.resource_report(&plan, SPEC_TTL, |output| {
+            check_query("sinfo", output)?;
+            let text = &output.stdout;
+            Ok((
+                select(text),
+                !text.is_empty() && text.lines().all(|line| line.contains('|')),
+            ))
+        })
+        .await
+    }
+
     pub async fn resources(&self, input: ResourceQuery) -> Result<Value, String> {
         let kind = input.kind.as_deref().unwrap_or("summary");
         let qos = input.qos.as_deref();
         let name = input.name.as_deref();
+        let ttl = |duration| {
+            if input.refresh {
+                Duration::ZERO
+            } else {
+                duration
+            }
+        };
         let mut result = json!({"kind":kind});
         let mut raw = String::new();
         let mut allowed = None;
         for (source, plan) in selection(&input)? {
             let text = match source {
                 Source::Summary => {
-                    let output = self.login.run(&plan, None, TIMEOUT, MAX_OUTPUT).await?;
-                    summary(&mut result, &output, kind, name, qos)?;
-                    output.stdout
+                    self.resource_report(&plan, ttl(summary_ttl(kind)), |output| {
+                        let complete = summary(&mut result, output, kind, name, qos)?;
+                        Ok((output.stdout.clone(), complete))
+                    })
+                    .await?
                 }
                 Source::Available => {
-                    let text = self.query("slurm-tool", plan).await?;
+                    let text = self
+                        .resource_report(&plan, ttl(SPEC_TTL), |output| {
+                            check_query("slurm-tool", output)?;
+                            let complete = output.stdout.split_whitespace().any(|field| {
+                                field
+                                    .strip_prefix("PartitionName=")
+                                    .is_some_and(|p| !p.is_empty())
+                            });
+                            Ok((output.stdout.clone(), complete))
+                        })
+                        .await?;
                     let names: Vec<_> = text
                         .split_whitespace()
                         .filter_map(|item| item.strip_prefix("PartitionName="))
@@ -353,6 +466,90 @@ impl Queries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn partitions(output: &Output) -> Result<(String, bool), String> {
+        check_query("slurm-tool", output)?;
+        Ok((output.stdout.clone(), !output.stdout.is_empty()))
+    }
+
+    #[tokio::test]
+    async fn concurrent_reads_share_a_report_until_expiry_or_refresh() {
+        let cache = ResourceCache::default();
+        let read = |key: &'static str, ttl, value: &'static str| {
+            cache.read(
+                key,
+                ttl,
+                async move {
+                    tokio::task::yield_now().await;
+                    Ok(report(value, 0))
+                },
+                partitions,
+            )
+        };
+        let (first, second) = tokio::join!(biased;
+            read("-q blue", SPEC_TTL, "gpu"),
+            read("-q blue", SPEC_TTL, "cpu"),
+        );
+        assert_eq!(first.unwrap(), "gpu");
+        assert_eq!(second.unwrap(), "gpu");
+        assert_eq!(read("-q red", SPEC_TTL, "cpu").await.unwrap(), "cpu");
+        assert_eq!(read("-q blue", Duration::ZERO, "new").await.unwrap(), "new");
+        assert_eq!(read("-q blue", SPEC_TTL, "old").await.unwrap(), "new");
+        cache.report("-q blue").lock().await.as_mut().unwrap().0 -= SPEC_TTL;
+        assert_eq!(read("-q blue", SPEC_TTL, "after").await.unwrap(), "after");
+    }
+
+    #[tokio::test]
+    async fn failed_or_incomplete_refreshes_are_not_reused() {
+        let cache = ResourceCache::default();
+        let read = |ttl, output| cache.read("report", ttl, async move { Ok(output) }, partitions);
+        assert_eq!(read(SPEC_TTL, report("old", 0)).await.unwrap(), "old");
+        assert!(read(Duration::ZERO, report("error", 2)).await.is_err());
+        let mut truncated = report("partial", 0);
+        truncated.stdout_truncated = true;
+        assert!(read(SPEC_TTL, truncated).await.is_err());
+        assert_eq!(read(SPEC_TTL, report("", 0)).await.unwrap(), "");
+        assert_eq!(
+            read(SPEC_TTL, report("recovered", 0)).await.unwrap(),
+            "recovered"
+        );
+    }
+
+    #[tokio::test]
+    async fn account_filters_share_unfiltered_data_but_quota_and_new_logins_read_again() {
+        let login = crate::Login::new(Arc::default()).unwrap();
+        let cache = login.resource_cache().await;
+        let read = |kind: &'static str, name: &'static str, used: &'static str| {
+            cache.read("slurm-tool", summary_ttl(kind), async move {
+                let text = format!("user: test\n### Storage ###\ndisk home USR {used} 9G 10G 0 none | 22 99 100 0 none\n### Resource ###\nlab test blue,green\n### QoS ###\nblue 00:30:00 cpu=1 2 8\ngreen 01:00:00 cpu=2 4 8");
+                Ok(report(&text, 1))
+            }, move |output| {
+                let mut data = json!({});
+                let complete = summary(&mut data, output, kind, Some(name), None)?;
+                Ok((data, complete))
+            })
+        };
+        let accounts = read("accounts", "lab", "1G").await.unwrap();
+        assert_eq!(accounts["accounts"][0]["qos"], json!(["blue", "green"]));
+        let qos = read("qos", "green", "2G").await.unwrap();
+        assert_eq!(qos["qos"][0]["max_tres_per_user"], "cpu=2");
+        let used = |data: Value| data["quota"][0]["blocks"]["used"].clone();
+        assert_eq!(used(read("summary", "home", "3G").await.unwrap()), "1G");
+        cache.report("slurm-tool").lock().await.as_mut().unwrap().0 -= SUMMARY_TTL;
+        assert_eq!(used(read("all", "home", "4G").await.unwrap()), "4G");
+        assert_eq!(used(read("quota", "home", "5G").await.unwrap()), "5G");
+        login.disconnect(false).await.unwrap();
+        let next = login.resource_cache().await;
+        let fresh = next
+            .read(
+                "slurm-tool",
+                SPEC_TTL,
+                async { Ok(report("new user", 0)) },
+                partitions,
+            )
+            .await;
+        assert_eq!(fresh.unwrap(), "new user");
+    }
 
     fn report(text: &str, exit_code: i32) -> Output {
         Output {

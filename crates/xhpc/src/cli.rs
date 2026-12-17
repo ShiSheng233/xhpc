@@ -58,6 +58,9 @@ pub enum Command {
         kind: Option<String>,
         #[arg(long)]
         name: Option<String>,
+        /// Bypass cached cluster configuration and account reports.
+        #[arg(long)]
+        refresh: bool,
         #[arg(long)]
         json: bool,
     },

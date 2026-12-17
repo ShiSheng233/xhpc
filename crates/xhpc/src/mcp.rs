@@ -94,7 +94,7 @@ impl Agent {
         self.invoke(Request::Transfers(input)).await
     }
     #[tool(
-        description = "Query cluster resources by kind: summary, partitions, nodes, qos, accounts, quota or all."
+        description = "Query cluster resources by kind: summary, partitions, nodes, qos, accounts, quota or all. Set refresh to bypass cached Slurm reports."
     )]
     async fn xhpc_resources(&self, Parameters(input): Parameters<ResourceQuery>) -> CallToolResult {
         self.invoke(Request::Resources(input)).await

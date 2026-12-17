@@ -9,6 +9,7 @@ mod resources;
 mod usage;
 mod why;
 
+pub(crate) use resources::ResourceCache;
 pub use resources::resource_plans;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -36,12 +37,7 @@ impl Queries {
 
     async fn query(&self, program: &str, plan: Plan) -> Result<String, String> {
         let output = self.login.run(&plan, None, TIMEOUT, MAX_OUTPUT).await?;
-        check_result(program, &output)?;
-        if output.stdout_truncated {
-            return Err(format!(
-                "{program} response exceeded the output limit. Narrow the selection."
-            ));
-        }
+        check_query(program, &output)?;
         Ok(output.stdout)
     }
 
@@ -141,6 +137,16 @@ fn with_stderr(message: String, output: &Output) -> String {
         "" => message,
         stderr => format!("{message}: {stderr}"),
     }
+}
+
+fn check_query(program: &str, output: &Output) -> Result<(), String> {
+    check_result(program, output)?;
+    if output.stdout_truncated {
+        return Err(format!(
+            "{program} response exceeded the output limit. Narrow the selection."
+        ));
+    }
+    Ok(())
 }
 
 fn check_result(program: &str, output: &Output) -> Result<(), String> {

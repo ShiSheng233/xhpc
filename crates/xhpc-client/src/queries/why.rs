@@ -373,7 +373,7 @@ impl Queries {
             let request = ResourceQuery {
                 kind: Some("partitions".into()),
                 name: (!names.contains(',')).then(|| names.to_owned()),
-                qos: None,
+                ..Default::default()
             };
             match self.resources(request).await {
                 Ok(mut data) => {
@@ -386,10 +386,11 @@ impl Queries {
             }
         }
         if let Some(request) = result["gpu_request"].as_str() {
-            let plan =
-                Plan::query(&["sinfo".into(), "--noheader".into(), "--format=%P|%G".into()])?;
-            match self.query("sinfo", plan).await {
-                Ok(text) => result["gpu_partitions"] = Value::Array(gpu_partitions(&text, request)),
+            match self
+                .gpu_inventory(|text| gpu_partitions(text, request))
+                .await
+            {
+                Ok(rows) => result["gpu_partitions"] = Value::Array(rows),
                 Err(e) => warnings.push(e),
             }
         }

@@ -421,6 +421,7 @@ async fn inventory(client: &Client, request: &Directives, checks: &mut Value) {
             kind: Some(kind.into()),
             qos,
             name: None,
+            refresh: true,
         }))
     };
     let up = match query("partitions", request.qos.clone()).await {
@@ -497,7 +498,10 @@ pub async fn check(client: &Client, script: String, cwd: Option<String>) -> Resu
     };
     let (read, summary, (dtn, sync)) = tokio::join!(
         client.call(file(FileAction::Read, script.clone())),
-        client.call(Request::Resources(ResourceQuery::default())),
+        client.call(Request::Resources(ResourceQuery {
+            refresh: true,
+            ..Default::default()
+        })),
         sync_checks(client),
     );
     checks["dtn"] = dtn;

@@ -159,6 +159,9 @@ pub struct ResourceQuery {
     pub qos: Option<String>,
     pub kind: Option<String>,
     pub name: Option<String>,
+    /// Fetch fresh Slurm configuration and account data for this request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

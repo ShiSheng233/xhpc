@@ -1,4 +1,4 @@
-use crate::{Output, Plan, native::Connection};
+use crate::{Output, Plan, native::Connection, queries::ResourceCache};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -44,6 +44,7 @@ enum Transport {
 #[derive(Default)]
 struct Slot {
     connection: Option<Arc<Transport>>,
+    resources: Arc<ResourceCache>,
     // Only requests already waiting when a probe or login finishes share its result.
     checked: Option<(Instant, Result<(), String>)>,
 }
@@ -113,6 +114,9 @@ impl Login {
     pub fn config(&self) -> &Config {
         &self.config
     }
+    pub(crate) async fn resource_cache(&self) -> Arc<ResourceCache> {
+        self.transport.lock().await.resources.clone()
+    }
     pub fn operations(&self) -> Vec<&'static str> {
         self.state.lock().unwrap().users.values().copied().collect()
     }
@@ -147,7 +151,7 @@ impl Login {
             if self.alive(conn).await? {
                 return Ok(());
             }
-            slot.connection = None;
+            *slot = Slot::default();
         }
         slot.connection = Some(Arc::new(self.open().await?));
         Ok(())
@@ -217,8 +221,8 @@ impl Login {
 
     pub async fn shutdown(&self) {
         let mut slot = self.transport.lock().await;
-        slot.checked = None;
-        match slot.connection.take().as_deref() {
+        let previous = std::mem::take(&mut *slot);
+        match previous.connection.as_deref() {
             Some(Transport::Native(conn)) => conn.close().await,
             #[cfg(unix)]
             Some(Transport::OpenSsh(user)) => {

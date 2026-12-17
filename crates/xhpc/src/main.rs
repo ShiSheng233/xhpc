@@ -408,9 +408,15 @@ async fn execute(cli: Cli) -> Result<i32, String> {
             qos,
             kind,
             name,
+            refresh,
             json,
         } => {
-            let input = ResourceQuery { qos, kind, name };
+            let input = ResourceQuery {
+                qos,
+                kind,
+                name,
+                refresh,
+            };
             if dry {
                 for plan in xhpc_client::queries::resource_plans(&input)? {
                     preview(plan)?;

@@ -35,6 +35,8 @@ pub(super) enum View {
     },
     Resources {
         kind: String,
+        #[serde(default)]
+        refresh: bool,
     },
     Files {
         path: String,
@@ -98,7 +100,7 @@ impl View {
                     limit: Some(64 * 1024),
                 })
             }
-            Self::Resources { kind } => {
+            Self::Resources { kind, refresh } => {
                 if !matches!(
                     kind.as_str(),
                     "summary" | "partitions" | "nodes" | "qos" | "accounts" | "quota"
@@ -107,6 +109,7 @@ impl View {
                 }
                 Request::Resources(ResourceQuery {
                     kind: Some(kind),
+                    refresh,
                     ..Default::default()
                 })
             }
