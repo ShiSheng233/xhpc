@@ -18,16 +18,47 @@ def metadata(name, st):
                 mode=oct(stat.S_IMODE(mode)), uid=st.st_uid, gid=st.st_gid)
 
 
-def directory(path, offset, limit):
+def ordered_page(listing, offset, limit, sort, descending, hidden, search):
+    import heapq
+
+    if not hidden:
+        listing = (item for item in listing if not item.name.startswith('.'))
+    if search:
+        needle = search.casefold()
+        listing = (item for item in listing if needle in item.name.casefold())
+
+    def key(item):
+        try:
+            if sort == 'name':
+                # Avoid a stat for every entry on filesystems with directory type hints.
+                folder = item.is_dir(follow_symlinks=False)
+                value = item.name
+            else:
+                st = item.stat(follow_symlinks=False)
+                folder = stat.S_ISDIR(st.st_mode)
+                value = st.st_size if sort == 'size' else st.st_mtime_ns
+            group = 0 if folder else 1
+        except OSError:
+            group, value = 2, 0
+        return (-group if descending else group, value, item.name)
+
+    # Keep just the requested prefix and one lookahead for eof.
+    take = heapq.nlargest if descending else heapq.nsmallest
+    return itertools.islice(take(offset + limit + 1, listing, key=key), offset, None)
+
+
+def directory(path, offset, limit, options=None):
     entries = []
     with os.scandir(path) as listing:
-        for item in itertools.islice(listing, offset, offset + limit):
+        page = (ordered_page(listing, offset, limit, **options) if options else
+                itertools.islice(listing, offset, None))
+        for item in itertools.islice(page, limit):
             name = os.fsencode(item.name).decode('utf-8', 'replace')
             try:
                 entries.append(metadata(name, item.stat(follow_symlinks=False)))
             except OSError as e:
                 entries.append(dict(name=name, error=e.strerror))
-        eof = next(listing, None) is None
+        eof = next(page, None) is None
     return dict(entries=entries, offset=offset, next_offset=offset + len(entries), eof=eof)
 
 
@@ -140,7 +171,8 @@ def main():
     if path == '~' or path.startswith('~/'):
         path = os.environ['HOME'] + path[1:]
     if action == 'list':
-        result = directory(path, offset, limit)
+        options = json.loads(sys.argv[6]) if len(sys.argv) > 6 else None
+        result = directory(path, offset, limit, options)
     elif action == 'stat':
         result = metadata(os.path.basename(path), os.lstat(path))
     else:

@@ -9,7 +9,15 @@ export type Query =
   | { view: 'job'; id: string }
   | { view: 'logs'; id: string; stream: Stream }
   | { view: 'resources'; kind: ResourceKind }
-  | { view: 'files'; path: string; offset: number }
+  | {
+      view: 'files'
+      path: string
+      offset: number
+      sort?: 'name' | 'size' | 'mtime'
+      descending?: boolean
+      hidden?: boolean
+      search?: string
+    }
   | { view: 'preview'; path: string; offset: number }
 export type Page = {
   query: Query

@@ -1,5 +1,8 @@
 import { useContext, useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUp, Download, File, Folder, House, Link, Pencil, Upload } from 'lucide-react'
+import {
+  ArrowRight, ArrowUp, ChevronRight, Download, Eye, EyeOff, File, Folder, House, Link,
+  Pencil, Search, Upload, X,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { TableCell, TableRow } from '@/components/ui/table'
@@ -11,7 +14,7 @@ import {
   type Query,
   type TransferIntent,
 } from './api'
-import { Grid, Language, useText } from './common'
+import { Grid, Language, type SortHeader, useText } from './common'
 import { size } from './overview'
 import type { FileEditor } from './editor'
 
@@ -57,6 +60,109 @@ function useTransfer(go: Navigate) {
   return { pending, error, start }
 }
 
+function Breadcrumbs({ path, open }: { path: string; open: (path: string) => void }) {
+  const t = useText()
+  const parts = Array.from(path.matchAll(/^\/|[^/]+/g))
+  return (
+    <nav aria-label={t('目录路径', 'Directory path')} className="min-w-0">
+      <ol className="flex flex-wrap items-center gap-1">
+        {parts.map((part, index) => {
+          const label = index === 0 && part[0] === '~' ? t('主目录', 'Home') : part[0]
+          return (
+            <li key={part.index} className="flex max-w-full items-center gap-1">
+              {index > 0 && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+              {index === parts.length - 1 ? (
+                <bdi aria-current="page" className="px-1 font-medium wrap-anywhere whitespace-pre-wrap">{label}</bdi>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto min-h-7 min-w-0 shrink px-1 text-muted-foreground"
+                  onClick={() => open(path.slice(0, part.index + part[0].length))}
+                >
+                  <bdi className="wrap-anywhere whitespace-pre-wrap">{label}</bdi>
+                </Button>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
+}
+
+function DirectoryFilters({ query, replace }: { query: FilesQuery; replace: (query: Query) => void }) {
+  const t = useText()
+  const [search, setSearch] = useState(query.search ?? '')
+  const hidden = query.hidden ?? true
+  const toggle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey) return
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey &&
+          (event.code === 'Period' || event.key === '.' || event.key === '>')) {
+        event.preventDefault()
+        toggle.current?.click()
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
+  const prompt = t('搜索文件名', 'Search filenames')
+  const showHidden = t('显示隐藏文件', 'Show hidden files')
+  return (
+    <div className="flex min-w-0 grow basis-64 gap-2 md:max-w-sm">
+      <form
+        role="search"
+        className="relative flex min-w-0 grow"
+        onSubmit={(event) => {
+          event.preventDefault()
+          replace({ ...query, search: search || undefined, offset: 0 })
+        }}
+      >
+        <Input
+          type="search"
+          className={`${query.search ? 'pr-16' : 'pr-8'} [&::-webkit-search-cancel-button]:hidden`}
+          autoComplete="off"
+          spellCheck={false}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder={prompt}
+          aria-label={prompt}
+        />
+        <div className="absolute inset-y-0 right-0 flex items-center px-0.5">
+          {query.search && (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t('清除搜索', 'Clear search')}
+              onClick={() => replace({ ...query, search: undefined, offset: 0 })}
+            >
+              <X />
+            </Button>
+          )}
+          <Button type="submit" size="icon-sm" variant="ghost" aria-label={t('搜索', 'Search')}>
+            <Search />
+          </Button>
+        </div>
+      </form>
+      <Button
+        ref={toggle}
+        variant={hidden ? 'secondary' : 'outline'}
+        aria-label={showHidden}
+        aria-pressed={hidden}
+        aria-keyshortcuts="Meta+Shift+. Control+Shift+."
+        title={`${showHidden} (⌘/Ctrl+Shift+.)`}
+        onClick={() => replace({ ...query, hidden: !hidden, offset: 0 })}
+      >
+        {hidden ? <Eye /> : <EyeOff />}
+        <span className="hidden sm:inline">{t('隐藏文件', 'Hidden files')}</span>
+      </Button>
+    </div>
+  )
+}
+
 export function FileBrowser({
   query,
   directory,
@@ -76,16 +182,33 @@ export function FileBrowser({
   const confirm = t('请在本机确认', 'Confirm on desktop')
   const current = query.path.replace(/\/+$/, '') || '/'
   const parent = current.slice(0, current.lastIndexOf('/')) || '/'
-  const open = (path: string) => go({ view: 'files', path, offset: 0 })
+  const open = (path: string) => go({ ...query, path, search: undefined, offset: 0 })
+  function sortable(sort: NonNullable<FilesQuery['sort']>, label: string): SortHeader {
+    const active = (query.sort ?? 'name') === sort
+    return {
+      label,
+      direction: active ? (query.descending ? 'descending' : 'ascending') : undefined,
+      onSort: () => replace({ ...query, sort, descending: active && !query.descending, offset: 0 }),
+    }
+  }
   const dates = new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en', {
     dateStyle: 'medium',
     timeStyle: 'short',
   })
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3">
+        <Breadcrumbs path={current} open={open} />
+        {directory && (
+          <Button disabled={disabled} onClick={() => start(directory.path, { action: 'upload' })}>
+            <Upload />
+            {pending?.action === 'upload' ? confirm : t('上传文件', 'Upload file')}
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <form
-          className="flex min-w-0 grow gap-2 sm:max-w-xl"
+          className="flex min-w-0 grow basis-72 gap-2"
           onSubmit={(e) => {
             e.preventDefault()
             open(path)
@@ -129,12 +252,7 @@ export function FileBrowser({
             <ArrowRight />
           </Button>
         </form>
-        {directory && (
-          <Button disabled={disabled} onClick={() => start(directory.path, { action: 'upload' })}>
-            <Upload />
-            {pending?.action === 'upload' ? confirm : t('上传文件', 'Upload file')}
-          </Button>
-        )}
+        <DirectoryFilters query={query} replace={replace} />
       </div>
       {directory && (
         <>
@@ -143,7 +261,7 @@ export function FileBrowser({
               {error}
             </p>
           )}
-          {!directory.transfer_host && (
+          {directory.transfer_host === null && (
             <p className="text-xs text-muted-foreground">
               {t(
                 '请开启传输权限并启动托盘',
@@ -153,13 +271,15 @@ export function FileBrowser({
           )}
           <Grid
             headers={[
-              t('名称', 'Name'),
-              t('大小', 'Size'),
-              t('修改时间', 'Modified'),
+              sortable('name', t('名称', 'Name')),
+              sortable('size', t('大小', 'Size')),
+              sortable('mtime', t('修改时间', 'Modified')),
               t('权限', 'Mode'),
               t('操作', 'Actions'),
             ]}
-            empty={!directory.entries.length ? t('此页没有文件', 'No files on this page') : undefined}
+            empty={directory.entries.length ? undefined : query.search && !directory.offset
+              ? t('没有匹配的文件', 'No matching files')
+              : t('此页没有文件', 'No files on this page')}
           >
             {directory.entries.map((item, index) => {
               const name = <bdi className="min-w-0 wrap-anywhere whitespace-pre-wrap">{item.name}</bdi>

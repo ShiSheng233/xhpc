@@ -1,4 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Queries, QuerySource};
@@ -11,8 +12,25 @@ const READER: &str = include_str!("read.py");
 const DEFAULT_READ: usize = 64 * 1024;
 const MAX_READ: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileSort {
+    #[default]
+    Name,
+    Size,
+    Mtime,
+}
+
+#[derive(Clone, Serialize)]
+pub struct DirectoryOptions {
+    pub sort: FileSort,
+    pub descending: bool,
+    pub hidden: bool,
+    pub search: Option<String>,
+}
+
 pub(super) enum Read<'a> {
-    List,
+    List(Option<&'a DirectoryOptions>),
     Stat,
     File,
     Preview,
@@ -36,7 +54,7 @@ impl Read<'_> {
             return Err("expected a non-empty remote path without NUL bytes".into());
         }
         let (action, default, max) = match self {
-            Read::List => ("list", 200, 1000),
+            Read::List(_) => ("list", 200, 1000),
             Read::Stat => ("stat", 1, 1),
             Read::File => ("read", DEFAULT_READ, MAX_READ),
             Read::Preview => ("preview", DEFAULT_READ, MAX_READ),
@@ -61,6 +79,9 @@ impl Read<'_> {
                 .map(|size| size.to_string())
                 .unwrap_or_default(),
         ]);
+        if let Read::List(Some(options)) = self {
+            args.push(serde_json::to_string(options).map_err(|e| e.to_string())?);
+        }
         if let Read::Log {
             id, stream, cursor, ..
         } = self
@@ -113,7 +134,10 @@ impl Queries {
 
     pub async fn files(&self, input: Files, source: QuerySource) -> Result<Value, String> {
         let read = match input.action {
-            FileAction::List => Read::List,
+            FileAction::List => Read::List(match &source {
+                QuerySource::Client => None,
+                QuerySource::Dashboard { directory, .. } => directory.as_ref(),
+            }),
             FileAction::Stat => Read::Stat,
             FileAction::Read if matches!(source, QuerySource::Dashboard { .. }) => Read::Preview,
             FileAction::Read => Read::File,
@@ -235,7 +259,7 @@ mod tests {
         let path = dir.path().join("-test '$(id)' data");
         fs::write(&path, b"abc\xffde").unwrap();
         assert_eq!(local(Read::Stat, &path, 0, None).unwrap()["size"], 6);
-        let page = local(Read::List, dir.path(), 0, Some(1)).unwrap();
+        let page = local(Read::List(None), dir.path(), 0, Some(1)).unwrap();
         assert_eq!(page["entries"][0]["name"], "-test '$(id)' data");
         let chunk = local(Read::File, &path, 2, Some(2)).unwrap();
         assert_eq!(chunk["base64"], STANDARD.encode(b"c\xff"));
@@ -246,6 +270,69 @@ mod tests {
                 .unwrap_err()
                 .contains("regular file")
         );
+    }
+
+    #[test]
+    fn dashboard_orders_the_entire_directory_before_paging() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, size, modified) in [("z", 4, 2), ("a", 8, 3), ("b", 8, 1)] {
+            let file = fs::File::create(dir.path().join(name)).unwrap();
+            file.set_len(size).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+        }
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        let page = |sort, descending, offset| {
+            let options = DirectoryOptions {
+                sort,
+                descending,
+                hidden: true,
+                search: None,
+            };
+            local(Read::List(Some(&options)), dir.path(), offset, Some(2)).unwrap()
+        };
+        for (sort, descending, order) in [
+            (FileSort::Name, false, ["a", "b", "z"]),
+            (FileSort::Name, true, ["z", "b", "a"]),
+            (FileSort::Size, false, ["z", "a", "b"]),
+            (FileSort::Size, true, ["b", "a", "z"]),
+            (FileSort::Mtime, false, ["b", "z", "a"]),
+            (FileSort::Mtime, true, ["a", "z", "b"]),
+        ] {
+            let first = page(sort, descending, 0);
+            assert_eq!(first["entries"][0]["name"], "folder");
+            assert_eq!(first["entries"][1]["name"], order[0]);
+            assert_eq!(first["eof"], false);
+            let last = page(sort, descending, first["next_offset"].as_u64().unwrap());
+            assert_eq!(last["entries"][0]["name"], order[1]);
+            assert_eq!(last["entries"][1]["name"], order[2]);
+            assert_eq!(last["eof"], true);
+        }
+    }
+
+    #[test]
+    fn directory_filters_apply_before_offsets_and_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [".sample", "a-SAMPLE", "other", "z-sample"] {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+        let page = |hidden| {
+            let options = DirectoryOptions {
+                sort: FileSort::Name,
+                descending: false,
+                hidden,
+                search: Some("Sample".into()),
+            };
+            local(Read::List(Some(&options)), dir.path(), 1, Some(1)).unwrap()
+        };
+        let visible = page(false);
+        assert_eq!(visible["entries"][0]["name"], "z-sample");
+        assert_eq!(visible["eof"], true);
+        let all = page(true);
+        assert_eq!(all["entries"][0]["name"], "a-SAMPLE");
+        assert_eq!(all["eof"], false);
     }
 
     #[test]

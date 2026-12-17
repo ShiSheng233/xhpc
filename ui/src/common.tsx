@@ -3,7 +3,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empt
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { ExternalLink, Inbox } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, ExternalLink, Inbox } from 'lucide-react'
 
 export const Language = createContext<'zh' | 'en'>('zh')
 export function useText() {
@@ -47,17 +47,56 @@ export function Section({
   )
 }
 
+export interface SortHeader {
+  label: string
+  direction: 'ascending' | 'descending' | undefined
+  onSort: () => void
+}
+
+function SortButton({ header, mobile }: { header: SortHeader; mobile?: boolean }) {
+  const t = useText()
+  const { label, direction, onSort } = header
+  const Icon = direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
+  return (
+    <Button
+      variant={mobile && direction ? 'secondary' : 'ghost'}
+      size="sm"
+      className={`${mobile ? 'h-8' : '-ml-2 max-md:hidden'} ${direction ? 'text-foreground' : 'text-muted-foreground'}`}
+      onClick={onSort}
+    >
+      {label}
+      <Icon aria-hidden="true" />
+      {mobile && direction && (
+        <span className="sr-only">
+          {direction === 'ascending' ? t('升序', 'Ascending') : t('降序', 'Descending')}
+        </span>
+      )}
+    </Button>
+  )
+}
+
 export function Grid({
   headers,
   empty,
   children,
 }: {
-  headers: string[]
+  headers: (string | SortHeader)[]
   empty?: string
   children: ReactNode
 }) {
+  const t = useText()
+  const labels = headers.map((h) => (typeof h === 'string' ? h : h.label))
   return (
     <div className="overflow-hidden rounded-lg border">
+      {headers.some((h) => typeof h !== 'string') && (
+        <div
+          role="group"
+          aria-label={t('排序方式', 'Sort by')}
+          className="flex flex-wrap items-center gap-1 border-b p-2 md:hidden"
+        >
+          {headers.map((h) => typeof h !== 'string' && <SortButton key={h.label} header={h} mobile />)}
+        </div>
+      )}
       {empty ? (
         <Empty className="min-h-32 gap-2 py-7 md:p-7">
           <EmptyHeader className="gap-2">
@@ -71,14 +110,21 @@ export function Grid({
         <Table
           style={
             Object.fromEntries(
-              headers.map((title, i) => [`--column-${i + 1}`, JSON.stringify(title)]),
+              labels.map((title, i) => [`--column-${i + 1}`, JSON.stringify(title)]),
             ) as CSSProperties
           }
         >
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              {headers.map((h) => (
-                <TableHead key={h}>{h}</TableHead>
+              {headers.map((h, i) => (
+                <TableHead key={labels[i]} aria-sort={typeof h === 'string' ? undefined : h.direction}>
+                  {typeof h === 'string' ? h : (
+                    <>
+                      <span className="md:hidden">{h.label}</span>
+                      <SortButton header={h} />
+                    </>
+                  )}
+                </TableHead>
               ))}
             </TableRow>
           </TableHeader>

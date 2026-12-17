@@ -9,6 +9,7 @@ mod resources;
 mod usage;
 mod why;
 
+pub use files::{DirectoryOptions, FileSort};
 pub(crate) use resources::ResourceCache;
 pub use resources::resource_plans;
 
@@ -22,17 +23,20 @@ use xhpc_slurm::jobs::validate_job_id;
 const TIMEOUT: Option<Duration> = Some(Duration::from_secs(60));
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum QuerySource {
     Client,
-    Dashboard { log_limit: u64 },
+    Dashboard {
+        log_limit: u64,
+        directory: Option<DirectoryOptions>,
+    },
 }
 
 impl QuerySource {
-    pub fn log_limit(self) -> Option<u64> {
+    pub fn log_limit(&self) -> Option<u64> {
         match self {
             Self::Client => None,
-            Self::Dashboard { log_limit } => Some(log_limit),
+            Self::Dashboard { log_limit, .. } => Some(*log_limit),
         }
     }
 }

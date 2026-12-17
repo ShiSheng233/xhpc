@@ -3,7 +3,7 @@ use serde_json::Value;
 use xhpc_client::api::{
     ById, FileAction, Files, Jobs, Logs, Request, ResourceQuery, TransferAction, Transfers,
 };
-use xhpc_client::queries::QuerySource;
+use xhpc_client::queries::{DirectoryOptions, FileSort, QuerySource};
 
 use crate::service::Service;
 
@@ -42,6 +42,12 @@ pub(super) enum View {
     Files {
         path: String,
         offset: u64,
+        #[serde(default)]
+        sort: FileSort,
+        #[serde(default)]
+        descending: bool,
+        hidden: Option<bool>,
+        search: Option<String>,
     },
     Preview {
         path: String,
@@ -70,6 +76,7 @@ fn edit_blocked(data: &Value, permissions: &xhpc_config::Permissions) -> Option<
 impl View {
     pub(super) async fn load(self, service: &Service) -> Result<Value, String> {
         let history = matches!(self, Self::History { .. });
+        let mut directory = None;
         let request = match self {
             Self::Overview {} => {
                 let mut status = service.call(Request::Status).await?;
@@ -131,12 +138,27 @@ impl View {
                     ..Default::default()
                 })
             }
-            Self::Files { path, offset } => Request::Files(Files {
-                action: FileAction::List,
+            Self::Files {
                 path,
-                offset: Some(offset),
-                limit: Some(100),
-            }),
+                offset,
+                sort,
+                descending,
+                hidden,
+                search,
+            } => {
+                directory = Some(DirectoryOptions {
+                    sort,
+                    descending,
+                    hidden: hidden.unwrap_or(true),
+                    search,
+                });
+                Request::Files(Files {
+                    action: FileAction::List,
+                    path,
+                    offset: Some(offset),
+                    limit: Some(100),
+                })
+            }
             Self::Preview { path, offset } => {
                 if !super::valid_directory(&path) || !xhpc_client::transfer::preview_allowed(&path)
                 {
@@ -161,29 +183,23 @@ impl View {
                 ..
             })
         );
-        let files = matches!(
-            &request,
-            Request::Files(Files {
-                action: FileAction::List,
-                ..
-            })
-        );
+        #[cfg(native_tray)]
+        let files = directory.is_some();
         let mut data = service
             .call_from(
                 request,
                 QuerySource::Dashboard {
                     log_limit: super::WEB_LOG_LIMIT,
+                    directory,
                 },
             )
             .await?;
         if preview {
             data["edit_blocked"] = edit_blocked(&data, &service.config().permissions).into();
         }
+        #[cfg(native_tray)]
         if files {
-            #[cfg(native_tray)]
-            {
-                data["transfer_host"] = serde_json::json!(service.transfer_host());
-            }
+            data["transfer_host"] = serde_json::json!(service.transfer_host());
         }
         Ok(data)
     }
@@ -219,6 +235,8 @@ mod tests {
             json!({"view":"queue", "ids":["19"], "assign":true}),
             json!({"view":"transfers", "action":"resume"}),
             json!({"view":"files", "path":"~", "offset":0, "action":"read"}),
+            json!({"view":"files", "path":"~", "offset":0, "sort":"mode"}),
+            json!({"view":"preview", "path":"~/sample", "offset":0, "sort":"name"}),
             json!({"view":"preview", "path":"~/sample", "offset":0, "max_file_bytes":99999999}),
             json!({"view":"upload", "local":"/sample"}),
             json!({"view":"overview", "command":"exec"}),
