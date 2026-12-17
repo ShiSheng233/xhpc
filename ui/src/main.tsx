@@ -336,6 +336,7 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
           <Jobs
             page={page}
             group={query.group}
+            groups={data?.view === query.view ? data.groups : undefined}
             go={go}
             jobs={data?.view === query.view ? data.value : undefined}
           />

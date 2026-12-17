@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDownToLine, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDownToLine, Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { Popover } from 'radix-ui'
 import { Pagination, PaginationContent, PaginationItem } from '@/components/ui/pagination'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -11,22 +12,31 @@ import type { Job, LogChunk, Navigate, Page, Section as Nav, Stream } from './ap
 import type { DependencyGraph, DependencyProps } from './dependencies'
 import { JobReport } from './report'
 
+let loadedGraph: typeof DependencyGraph | undefined
+
 function Dependencies(props: DependencyProps) {
   const t = useText()
-  const [Graph, setGraph] = useState<typeof DependencyGraph>()
+  const [Graph, setGraph] = useState(() => loadedGraph)
   const [failed, setFailed] = useState(false)
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(!props.page?.collapsed)
   useEffect(() => {
+    if (Graph || !open) return
     import('./dependencies').then(
-      (module) => setGraph(() => module.DependencyGraph),
+      (module) => {
+        loadedGraph = module.DependencyGraph
+        setGraph(() => module.DependencyGraph)
+      },
       () => setFailed(true),
     )
-  }, [])
+  }, [Graph, open])
   return (
     <Section
       title={t('作业依赖图', 'Job dependencies')}
       action={
-        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => {
+          if (props.page) props.page.collapsed = open
+          setOpen(!open)
+        }}>
           {open ? t('收起', 'Collapse') : t('展开', 'Expand')}
         </Button>
       }
@@ -99,26 +109,109 @@ function ExperimentSummary({ value }: { value: Experiment }) {
   )
 }
 
-export function Jobs({
+function GroupPicker({ group, groups, select }: {
+  group?: string
+  groups: string[]
+  select: (name?: string) => void
+}) {
+  const t = useText()
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const keyword = search.trim().toLowerCase()
+  const options = keyword ? groups.filter((name) => name.toLowerCase().includes(keyword)) : groups
+  const all = t('全部批次 / 实验', 'All groups / experiments')
+  function choose(name?: string) {
+    setOpen(false)
+    if (name !== group) select(name)
+  }
+  return (
+    <div className="flex min-w-0 items-center gap-1 max-sm:w-full">
+      <Popover.Root open={open} onOpenChange={(next) => {
+        setOpen(next)
+        setSearch('')
+      }}>
+        <Popover.Trigger asChild>
+          <Button variant="outline" title={group} className="min-w-0 flex-1 justify-between sm:w-52">
+            <span className="truncate">{group || all}</span>
+            <ChevronDown className="text-muted-foreground" />
+          </Button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            align="start"
+            sideOffset={5}
+            collisionPadding={12}
+            aria-label={t('批次 / 实验', 'Group / Experiment')}
+            className="z-50 flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-72 max-w-[calc(100vw-1.5rem)] flex-col gap-1 rounded-lg border bg-popover p-1.5 text-popover-foreground shadow-md"
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+              event.preventDefault()
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input,button'))
+              const step = event.key === 'ArrowDown' ? 1 : -1
+              items[(items.indexOf(event.target as HTMLElement) + step + items.length) % items.length].focus()
+            }}
+          >
+            <Input
+              type="search"
+              placeholder={t('搜索批次或实验', 'Search groups or experiments')}
+              aria-label={t('搜索批次或实验', 'Search groups or experiments')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && keyword && options.length) {
+                  choose(options.find((name) => name === search.trim()) ?? options[0])
+                }
+              }}
+            />
+            <div className="overflow-y-auto">
+              {!keyword && <Button variant="ghost" className="w-full justify-between" onClick={() => choose()}>
+                {all}{!group && <Check />}
+              </Button>}
+              {options.map((name) => (
+                <Button key={name} variant="ghost" className="w-full justify-between" title={name} onClick={() => choose(name)}>
+                  <span className="truncate">{name}</span>{name === group && <Check />}
+                </Button>
+              ))}
+              {!options.length && <p className="p-2 text-xs text-muted-foreground">
+                {keyword ? t('没有匹配的批次', 'No matching groups') : t('暂无批次', 'No groups yet')}
+              </p>}
+            </div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+      {group && <Button variant="ghost" size="icon-sm" aria-label={t('清除批次筛选', 'Clear group')} onClick={() => choose()}><X /></Button>}
+    </div>
+  )
+}
+
+export const Jobs = memo(function Jobs({
   page,
   group,
+  groups,
   jobs,
   go,
 }: {
   page: Page
   group?: string
+  groups?: string[]
   jobs?: Job[]
   go: Navigate
 }) {
   const t = useText()
   const [search, setSearch] = useState(page.search || '')
   const [filter, setFilter] = useState(page.filter || '')
-  const [by, setBy] = useState('id')
+  const [partition, setPartition] = useState(page.partition ?? '')
+  const partitions = useMemo(() => {
+    const names = new Set<string>()
+    if (partition) names.add(partition)
+    for (const job of jobs ?? []) if (job.partition) names.add(job.partition)
+    return [...names].sort()
+  }, [jobs, partition])
   const view = page.section === 'history' ? 'history' : 'queue'
   const [pageSize, setPageSize] = useState(page.pageSize ?? 10)
   const [requestedPage, setRequestedPage] = useState(page.historyPage ?? 1)
   const filters = {
-    all: t('全部状态', 'All states'),
+    all: t('全部', 'All'),
     running: t('运行中', 'Running'),
     pending: t('排队中', 'Pending'),
     success: t('已完成', 'Completed'),
@@ -126,41 +219,44 @@ export function Jobs({
     other: t('其他状态', 'Other'),
   }
   const keyword = search.trim().toLowerCase()
-  const matches = useMemo(() => {
-    if (!filter && !keyword) return jobs
+  const candidates = useMemo(() => {
+    if (!keyword && !partition) return jobs
     return jobs?.filter((row) => {
-      const [zh, en, tone] = stateInfo(row.state)
-      return (
-        (filter === '' || tone === filter) &&
-        (!keyword ||
-          [
-            row.id,
-            row.name,
-            row.partition,
-            row.group,
-            row.state,
-            zh,
-            en,
-            row.dependency,
-            row.experiment?.script,
-            row.experiment?.cwd,
-            row.experiment?.revision,
-            row.experiment?.output_dir,
-            row.experiment?.dependency,
-            row.experiment &&
-              Object.entries(row.experiment.resources)
-                .map(([k, v]) => `--${k}=${v}`)
-                .join(' '),
-            row.reason,
-            row.exit_code,
-            row.duration,
-          ]
-            .join(' ')
-            .toLowerCase()
-            .includes(keyword))
-      )
+      if (partition && row.partition !== partition) return false
+      if (!keyword) return true
+      const [zh, en] = stateInfo(row.state)
+      return [
+        row.id,
+        row.name,
+        row.partition,
+        row.group,
+        row.state,
+        zh,
+        en,
+        row.dependency,
+        row.experiment?.script,
+        row.experiment?.cwd,
+        row.experiment?.revision,
+        row.experiment?.output_dir,
+        row.experiment?.dependency,
+        row.experiment &&
+          Object.entries(row.experiment.resources)
+            .map(([k, v]) => `--${k}=${v}`)
+            .join(' '),
+        row.reason,
+        row.exit_code,
+        row.duration,
+      ].join(' ').toLowerCase().includes(keyword)
     })
-  }, [jobs, filter, keyword])
+  }, [jobs, partition, keyword])
+  const counts = useMemo(() => {
+    const totals = { all: candidates?.length ?? 0, running: 0, pending: 0, success: 0, failed: 0, other: 0 }
+    for (const row of candidates ?? []) totals[stateInfo(row.state)[2]]++
+    return totals
+  }, [candidates])
+  const matches = useMemo(() => filter
+    ? candidates?.filter((row) => stateInfo(row.state)[2] === filter)
+    : candidates, [filter, candidates])
   const pages = view === 'history' ? Math.max(1, Math.ceil((matches?.length ?? 0) / pageSize)) : 1
   const current = Math.min(requestedPage, pages)
   const start = (current - 1) * pageSize
@@ -179,11 +275,12 @@ export function Jobs({
     setRequestedPage(next)
     window.scrollTo(0, 0)
   }
-  const lookup = by === 'id' ? t('输入作业号', 'Enter job ID') : t('输入批次或实验名称', 'Enter group or experiment')
+  const lookup = t('输入作业号', 'Enter job ID')
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 grow gap-2 sm:max-w-md">
+      <div className="flex flex-wrap items-center gap-2">
+        <GroupPicker group={group} groups={groups ?? []} select={(name) => go(name ? { view, group: name } : { view })} />
+        <div className="flex min-w-0 flex-1 gap-2 max-sm:basis-full sm:min-w-64">
           <Input
             type="search"
             placeholder={t('筛选作业', 'Filter jobs')}
@@ -194,44 +291,27 @@ export function Jobs({
               setRequestedPage(1)
             }}
           />
-          <NativeSelect
-            className="shrink-0"
-            aria-label={t('按状态筛选', 'Filter by state')}
-            value={filter}
+          {partitions.length > 0 && <NativeSelect
+            className="max-w-[45%] shrink-0"
+            aria-label={t('按分区筛选', 'Filter by partition')}
+            value={partition}
             onChange={(e) => {
-              setFilter((page.filter = e.target.value))
+              setPartition((page.partition = e.target.value))
               setRequestedPage(1)
             }}
           >
-            {Object.entries(filters).map(([key, label]) => (
-              <NativeSelectOption key={key} value={key === 'all' ? '' : key}>
-                {label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          {matches && jobs && (
-            <span className="self-center whitespace-nowrap text-xs text-muted-foreground">
-              {matches.length} / {jobs.length}
-            </span>
-          )}
+            <NativeSelectOption value="">{t('全部分区', 'All partitions')}</NativeSelectOption>
+            {partitions.map((name) => <NativeSelectOption key={name} value={name}>{name}</NativeSelectOption>)}
+          </NativeSelect>}
         </div>
         <form
-          className="flex min-w-0 gap-2 max-sm:w-full"
+          className="flex min-w-0 gap-2 max-sm:w-full sm:ml-auto"
           onSubmit={(e) => {
             e.preventDefault()
             const value = String(new FormData(e.currentTarget).get('lookup')).trim()
-            if (value) go(by === 'id' ? { view: 'job', id: value } : { view, group: value })
+            if (value) go({ view: 'job', id: value })
           }}
         >
-          <NativeSelect
-            className="shrink-0"
-            aria-label={t('查询方式', 'Look up by')}
-            value={by}
-            onChange={(e) => setBy(e.target.value)}
-          >
-            <NativeSelectOption value="id">{t('作业号', 'Job ID')}</NativeSelectOption>
-            <NativeSelectOption value="group">{t('批次 / 实验', 'Group / Experiment')}</NativeSelectOption>
-          </NativeSelect>
           <Input
             required
             name="lookup"
@@ -246,16 +326,35 @@ export function Jobs({
           </Button>
         </form>
       </div>
-      {group && (
-        <Button variant="secondary" size="sm" onClick={() => go({ view })}>
-          {group}
-          <X />
-        </Button>
-      )}
+      <div role="group" aria-label={t('按状态筛选', 'Filter by state')} className="flex flex-wrap gap-1">
+        {(Object.keys(filters) as (keyof typeof filters)[]).map((key) => {
+          const value = key === 'all' ? '' : key
+          const active = filter === value
+          if (key === 'other' && !counts.other && !active) return null
+          return (
+            <Button
+              key={key}
+              size="sm"
+              variant={active ? 'secondary' : 'ghost'}
+              aria-pressed={active}
+              onClick={() => {
+                setFilter((page.filter = active ? '' : value))
+                setRequestedPage(1)
+              }}
+            >
+              {key !== 'all' && <span className={`mr-1 size-1.5 rounded-full ${{
+                running: 'bg-blue-500', pending: 'bg-amber-500', success: 'bg-emerald-500',
+                failed: 'bg-rose-500', other: 'bg-muted-foreground',
+              }[key]}`} />}
+              {filters[key]} <span className="ml-0.5 text-muted-foreground">{jobs ? counts[key] : '—'}</span>
+            </Button>
+          )
+        })}
+      </div>
       {graphJobs && graphJobs.length > 0 && (complete || graphJobs.some(
         (row) => row.upstream?.length || row.downstream?.length || row.requested_upstream?.length,
       )) && (
-        <Dependencies source={graphJobs} jobs={jobs} go={go} complete={complete} />
+        <Dependencies source={graphJobs} jobs={jobs} go={go} complete={complete} page={page} />
       )}
       {jobs && rows && (
         <Grid
@@ -389,7 +488,7 @@ export function Jobs({
       )}
     </div>
   )
-}
+})
 
 export function JobDetails({ job, campus, go, section }: {
   job?: Job
