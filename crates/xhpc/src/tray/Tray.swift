@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 #if XHPC_APP
 import Security
 import UserNotifications
@@ -34,103 +33,155 @@ private func send(_ message: some Encodable) {
     }
 }
 
-private final class Connections: ObservableObject {
-    @Published var login = false
-    @Published var dtn = 0
-    @Published var notifying = false
-}
+private final class TrayContent: NSView {
+    private let login = ConnectionRow(title: "Login")
+    private let dtn = ConnectionRow(title: "DTN")
+    private let bell = NSButton()
 
-private struct ConnectionRow: View {
-    let symbol: String
-    let title: String
-    let online: Bool
-    let value: String
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: symbol)
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            Text(title).fontWeight(.medium)
-            Spacer(minLength: 8)
-            HStack(spacing: 7) {
-                Image(systemName: online ? "circle.fill" : "circle")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(online ? Color.green : Color.secondary)
-                Text(value).font(.system(size: 12)).monospacedDigit()
-                    .foregroundStyle(online ? .primary : .secondary)
-            }
-            .frame(width: 112, alignment: .leading)
+    init(name: String, target: Tray) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 178))
+
+        let title = NSTextField(labelWithString: name)
+        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.lineBreakMode = .byTruncatingTail
+        title.frame = NSRect(x: 16, y: 13, width: 268, height: 18)
+        addSubview(title)
+
+        for y: CGFloat in [44, 130] {
+            let line = NSBox()
+            line.boxType = .separator
+            line.frame = NSRect(x: 14, y: y, width: 272, height: 1)
+            addSubview(line)
         }
-        .frame(height: 34)
-        .accessibilityElement(children: .combine)
+        login.setFrameOrigin(NSPoint(x: 16, y: 51))
+        dtn.setFrameOrigin(NSPoint(x: 16, y: 87))
+        addSubview(login)
+        addSubview(dtn)
+
+        let dashboard = NSButton(title: "Open Dashboard", target: target, action: #selector(Tray.openDashboard))
+        dashboard.image = NSImage(systemSymbolName: "rectangle.grid.2x2", accessibilityDescription: nil)
+        dashboard.imagePosition = .imageLeading
+        dashboard.frame = NSRect(x: 16, y: 138, width: 140, height: 32)
+        bell.target = target
+        bell.action = #selector(Tray.editNotifications)
+        bell.frame = NSRect(x: 211, y: 138, width: 42, height: 32)
+        let quit = NSButton(image: NSImage(systemSymbolName: "power", accessibilityDescription: nil)!,
+                            target: target, action: #selector(Tray.quit))
+        quit.frame = NSRect(x: 253, y: 138, width: 42, height: 32)
+        quit.toolTip = "Quit \(name)"
+        quit.setAccessibilityLabel(quit.toolTip)
+        for button in [dashboard, bell, quit] {
+            button.isBordered = false
+            button.font = .systemFont(ofSize: 13, weight: .medium)
+            button.symbolConfiguration = .init(pointSize: 15, weight: .regular)
+            addSubview(button)
+        }
+        setNotifications(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setNotifications(_ enabled: Bool) {
+        bell.image = NSImage(systemSymbolName: enabled ? "bell.fill" : "bell", accessibilityDescription: nil)
+        bell.imagePosition = .imageOnly
+        bell.contentTintColor = enabled ? .controlAccentColor : .labelColor
+        bell.toolTip = enabled ? "Notifications on" : "Notifications off"
+        bell.setAccessibilityLabel(bell.toolTip)
+    }
+
+    func update(login connected: Bool, dtn count: Int) {
+        login.update(connected ? "Connected" : nil)
+        dtn.update(count == 0 ? nil : count == 1 ? "1 connection" : "\(count) connections")
+    }
+
+    func withBackdrop() -> NSView {
+        // A borderless NSPanel's system shadow can outline the rectangular window.
+        // Keep the effect clipped and cast its shadow from the rounded surface only.
+        let radius: CGFloat = 20
+        let frame = bounds.insetBy(dx: -StatusPanel.inset, dy: -StatusPanel.inset)
+        let canvas = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        canvas.wantsLayer = true
+        let surface = NSView(frame: bounds.offsetBy(dx: StatusPanel.inset, dy: StatusPanel.inset))
+        surface.wantsLayer = true
+        surface.layer?.cornerRadius = radius
+        surface.layer?.cornerCurve = .continuous
+        surface.layer?.masksToBounds = true
+        let shadow = CALayer()
+        shadow.frame = surface.frame
+        shadow.shadowPath = CGPath(roundedRect: shadow.bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        shadow.shadowOpacity = 0.22
+        shadow.shadowRadius = 6
+        shadow.shadowOffset = CGSize(width: 0, height: -2)
+        canvas.layer?.addSublayer(shadow)
+        canvas.addSubview(surface)
+        surface.addSubview(backdrop(radius: radius))
+        return canvas
+    }
+
+    private func backdrop(radius: CGFloat) -> NSView {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView(frame: bounds)
+            glass.cornerRadius = radius
+            glass.contentView = self
+            return glass
+        }
+        #endif
+        let backdrop = NSVisualEffectView(frame: bounds)
+        backdrop.material = .popover
+        backdrop.blendingMode = .behindWindow
+        backdrop.state = .active
+        backdrop.addSubview(self)
+        return backdrop
     }
 }
 
-private struct Panel: View {
-    let name: String
-    @ObservedObject var state: Connections
-    let dashboard: () -> Void
-    let notifications: () -> Void
-    let quit: () -> Void
-    @State private var hoveringQuit = false
+private final class ConnectionRow: NSView {
+    private let icon = NSImageView(frame: NSRect(x: 0, y: 7, width: 22, height: 22))
+    private let value = NSTextField(labelWithString: "")
 
-    var body: some View {
-        VStack(spacing: 13) {
-            HStack(spacing: 10) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 9))
-                Text(name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                Spacer()
-                Button(action: notifications) {
-                    Image(systemName: state.notifying ? "bell.fill" : "bell")
-                        .foregroundStyle(state.notifying ? Color.accentColor : Color.secondary)
-                        .frame(width: 26, height: 26)
-                }
-                .buttonStyle(.plain)
-                .help("Notifications…")
-                .accessibilityLabel("Notifications")
-                Button(action: quit) {
-                    Image(systemName: "power").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(hoveringQuit ? Color.red : Color.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(.secondary.opacity(hoveringQuit ? 0.16 : 0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Quit \(name)")
-                .accessibilityLabel("Quit")
-                .onHover { hoveringQuit = $0 }
-            }
-            VStack(spacing: 0) {
-                ConnectionRow(symbol: "terminal", title: "Login", online: state.login,
-                              value: state.login ? "Connected" : "Disconnected")
-                Divider().padding(.leading, 27)
-                ConnectionRow(symbol: "arrow.up.arrow.down", title: "DTN", online: state.dtn > 0,
-                              value: state.dtn == 0 ? "Disconnected" : state.dtn == 1 ? "1 connection" : "\(state.dtn) connections")
-            }
-            .padding(.horizontal, 12).padding(.vertical, 3)
-            .background(.background.opacity(0.56), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.08)))
-            Button(action: dashboard) {
-                HStack(spacing: 7) {
-                    Image(systemName: "rectangle.grid.2x2")
-                    Text("Open Dashboard").fontWeight(.medium)
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .semibold))
-                }
-                .padding(.horizontal, 5).frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large)
-        }
-        .padding(16).frame(width: 284)
+    init(title: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 268, height: 36))
+        icon.symbolConfiguration = .init(pointSize: 18, weight: .regular)
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 14)
+        label.frame = NSRect(x: 31, y: 9, width: 64, height: 18)
+        addSubview(label)
+        value.frame = NSRect(x: 98, y: 9, width: 170, height: 18)
+        value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        value.alignment = .right
+        addSubview(value)
+        update(nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(_ status: String?) {
+        let symbol = status == nil ? "minus.circle" : "checkmark.circle.fill"
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        icon.contentTintColor = status == nil ? .secondaryLabelColor : .systemGreen
+        value.stringValue = status ?? "Disconnected"
+        value.textColor = status == nil ? .secondaryLabelColor : .labelColor
     }
 }
 
 private final class StatusPanel: NSPanel {
+    static let inset: CGFloat = 16
+
     override var canBecomeKey: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if let bounds = contentView?.bounds.insetBy(dx: Self.inset, dy: Self.inset),
+           !bounds.contains(event.locationInWindow) {
+            orderOut(nil)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
 
     override func resignKey() {
         super.resignKey()
@@ -218,7 +269,8 @@ private final class Tray: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let panel = StatusPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                     backing: .buffered, defer: false)
-    private let state = Connections()
+    private var content: TrayContent?
+    private var dashboardURL: URL?
     private var name = ""
     private var busy = false
     #if XHPC_APP
@@ -228,13 +280,13 @@ private final class Tray: NSObject {
     private func apply(_ next: NotificationSettings) {
         guard settings != next else { return }
         settings = next
-        state.notifying = settings != NotificationSettings()
+        content?.setNotifications(settings != NotificationSettings())
         revision += 1
         send(Watch(settings: settings, revision: revision))
     }
 
     private func deliver(_ body: String, revision: Int?) async {
-        guard revision == self.revision, state.notifying else { return }
+        guard revision == self.revision, settings != NotificationSettings() else { return }
         let center = UNUserNotificationCenter.current()
         let permission = await center.notificationSettings()
         guard revision == self.revision else { return }
@@ -290,33 +342,19 @@ private final class Tray: NSObject {
             button?.action = #selector(toggle)
             button?.setAccessibilityLabel(title)
             button?.toolTip = title
-            let content = NSHostingView(rootView: Panel(
-                name: title, state: state,
-                dashboard: { [weak self] in self?.open(url) },
-                notifications: { [weak self] in Task { await self?.configureNotifications() } },
-                quit: { [weak self] in self?.panel.orderOut(nil); reply("quit") }
-            ))
-            let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: content.fittingSize))
-            backdrop.material = .popover
-            backdrop.blendingMode = .behindWindow
-            backdrop.state = .active
-            backdrop.wantsLayer = true
-            backdrop.layer?.cornerRadius = 18
-            backdrop.layer?.cornerCurve = .continuous
-            backdrop.layer?.masksToBounds = true
-            content.frame = backdrop.bounds
-            content.autoresizingMask = [.width, .height]
-            backdrop.addSubview(content)
-            panel.contentView = backdrop
-            panel.setContentSize(content.fittingSize)
+            dashboardURL = url
+            let view = TrayContent(name: title, target: self)
+            content = view
+            let canvas = view.withBackdrop()
+            panel.setContentSize(canvas.frame.size)
+            panel.contentView = canvas
             panel.isOpaque = false
             panel.backgroundColor = .clear
-            panel.hasShadow = true
+            panel.hasShadow = false
             panel.level = .popUpMenu
             panel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
         } else if let login = message.login, let dtn = message.dtn {
-            state.login = login
-            state.dtn = dtn
+            content?.update(login: login, dtn: dtn)
             let symbol = dtn > 0 ? "arrow.up.arrow.down.circle.fill" : login ? "terminal.fill" : "terminal"
             let image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
             image?.isTemplate = true
@@ -344,13 +382,24 @@ private final class Tray: NSObject {
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let frame = screen.visibleFrame
         let width = panel.frame.width
-        let x = min(max(anchor.midX - width / 2, frame.minX + 6), frame.maxX - width - 6)
-        let top = min(frame.maxY, anchor.minY) - 4
+        let inset = StatusPanel.inset
+        let x = min(max(anchor.midX - width / 2, frame.minX + 6 - inset), frame.maxX - width - 6 + inset)
+        let top = min(frame.maxY, anchor.minY) - 4 + inset
         panel.setFrameTopLeftPoint(NSPoint(x: x.rounded(), y: top.rounded()))
         panel.makeKeyAndOrderFront(nil)
     }
 
-    private func open(_ url: URL) {
+    @objc fileprivate func editNotifications() {
+        Task { await configureNotifications() }
+    }
+
+    @objc fileprivate func quit() {
+        panel.orderOut(nil)
+        reply("quit")
+    }
+
+    @objc fileprivate func openDashboard() {
+        guard let url = dashboardURL else { return }
         panel.orderOut(nil)
         if !NSWorkspace.shared.open(url) {
             let alert = NSAlert()

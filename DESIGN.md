@@ -10,7 +10,7 @@
 
 所有构建需要 Rust 工具链。包含看板时还需要 Node.js 24 或更新版本和 pnpm 12。Cargo 会按 `ui/pnpm-lock.yaml` 安装依赖，编译 `ui/` 并将产物嵌入可执行文件。首次构建需要下载依赖。仅构建网页可运行 `pnpm --dir ui install --frozen-lockfile` 和 `pnpm --dir ui run build`，产物位于 `ui/dist/`。运行 xhpc 无需 Node.js。
 
-macOS 菜单栏使用 SwiftUI 和 AppKit，仅支持 Apple Silicon 和 macOS 13 及以上。构建时需要 Xcode 或包含 Swift 编译器的 Command Line Tools。Windows 使用系统托盘菜单。
+macOS 菜单栏使用 AppKit，仅支持 Apple Silicon 和 macOS 13 及以上。面板显示登录节点和 DTN 连接状态，底部可打开看板、设置通知或退出。构建时需要 Xcode 或包含 Swift 编译器的 Command Line Tools。Windows 使用系统托盘菜单。
 
 `make app` 和 `make linux` 从官方源码构建独立的 rsync，首次构建用 curl 下载并核对 SHA-256。离线构建可预先将 `packaging/build-rsync.sh` 指定的源码压缩包放入 `target/rsync/`。macOS 将 rsync 放在应用的 `Contents/Helpers/`，Linux 将它和后台程序放在 `libexec/xhpc/`。两个包都附带 rsync 的 GPL 许可证、对应源码和构建脚本，分别位于 `Contents/Resources/rsync/` 和 `share/xhpc/rsync/`。单独使用 Cargo 构建的程序从 `PATH` 查找 rsync。
 
