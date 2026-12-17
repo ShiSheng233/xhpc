@@ -107,6 +107,7 @@ export interface LogChunk {
   reset: boolean
   eof: boolean
   waiting?: boolean
+  combined?: boolean
   warning?: string
   note?: 'reset' | 'trimmed'
 }

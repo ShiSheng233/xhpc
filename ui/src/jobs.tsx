@@ -595,8 +595,14 @@ export function JobDetails({ job, campus, go, section }: {
           <RelatedJobs key={title} title={title} ids={ids} go={go} />
         ) : null,
       )}
-      {(details?.error || details?.warning) && (
-        <p className="wrap-anywhere text-destructive">{details.error || details.warning}</p>
+      {details?.error && <p className="wrap-anywhere text-destructive">{details.error}</p>}
+      {details?.warning && (
+        <p className="text-sm text-muted-foreground">
+          {t('Slurm 未提供标准输出路径，按 sbatch 默认文件名推算。', 'Slurm did not report a stdout path. Showing the default sbatch path.')}
+        </p>
+      )}
+      {details?.stdout && details.stdout === details.stderr && (
+        <p className="text-sm text-muted-foreground">{t('标准输出和标准错误指向同一文件。', 'Standard output and standard error point to the same file.')}</p>
       )}
       {details?.diagnosis && (
         <Section title={t('失败诊断', 'Failure diagnosis')}>
@@ -722,7 +728,11 @@ export function Logs({ stream, change, chunk, refresh, busy }: LogProps) {
               {t('等待日志生成', 'Waiting for log file')}
             </p>
           )}
-          {chunk.warning && <p>{t('使用默认日志路径', 'Using the default log path')}</p>}
+          {chunk.warning && <p className="text-muted-foreground">{t('使用 sbatch 默认日志路径。', 'Using the default sbatch log path.')}</p>}
+          {chunk.combined && <p className="text-muted-foreground">{t('标准输出和标准错误指向同一文件。', 'Standard output and standard error point to the same file.')}</p>}
+          {!chunk.waiting && chunk.eof && !chunk.text && (
+            <p role="status" className="text-muted-foreground">{t('日志文件为空。', 'The log file is empty.')}</p>
+          )}
           {chunk.note && (
             <p role="status">
               {chunk.note === 'reset'
