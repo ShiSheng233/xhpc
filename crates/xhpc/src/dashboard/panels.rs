@@ -3,6 +3,7 @@ use serde_json::Value;
 use xhpc_client::api::{
     ById, FileAction, Files, Jobs, Logs, Request, ResourceQuery, TransferAction, Transfers,
 };
+use xhpc_client::queries::QuerySource;
 
 use crate::service::Service;
 
@@ -151,7 +152,12 @@ impl View {
             })
         );
         let mut data = service
-            .call_with_read_limit(request, Some(super::WEB_FILE_LIMIT))
+            .call_from(
+                request,
+                QuerySource::Dashboard {
+                    log_limit: super::WEB_LOG_LIMIT,
+                },
+            )
             .await?;
         if preview {
             use xhpc_client::transfer::{EDIT_LIMIT, edit_allowed};
@@ -166,7 +172,6 @@ impl View {
             {
                 data["transfer_host"] = serde_json::json!(service.transfer_host());
             }
-            data["max_file_bytes"] = super::WEB_FILE_LIMIT.into();
         }
         Ok(data)
     }

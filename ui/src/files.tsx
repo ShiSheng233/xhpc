@@ -11,7 +11,7 @@ import {
   type Query,
   type TransferIntent,
 } from './api'
-import { fileLimitMessage, Grid, Language, useText } from './common'
+import { Grid, Language, useText } from './common'
 import { size } from './overview'
 import type { FileEditor } from './editor'
 
@@ -38,7 +38,6 @@ function useTransfer(go: Navigate) {
       else if (response.status === 409)
         setError(t('已有文件选择窗口打开。', 'A file picker is already open.'))
       else if (response.status === 403) setError(t('未获传输权限。', 'Transfer is not authorized.'))
-      else if (response.status === 413) setError(t(...fileLimitMessage))
       else if (response.status === 400)
         setError(t('无法使用此文件路径。', 'This file path cannot be used.'))
       else if (response.status === 502) setError(await response.text())
@@ -147,8 +146,8 @@ export function FileBrowser({
           {!directory.transfer_host && (
             <p className="text-xs text-muted-foreground">
               {t(
-                '上传和下载需启用传输权限并运行托盘。',
-                'Transfers require transfer permission and the desktop tray.',
+                '请开启传输权限并启动托盘',
+                'Enable transfers and start the tray app.',
               )}
             </p>
           )}
@@ -174,11 +173,8 @@ export function FileBrowser({
                   </TableRow>
                 )
               const folder = item.type === 'directory'
-              const tooLarge = item.type === 'file' && item.size > directory.max_file_bytes
-              const file = item.type === 'file' && !tooLarge && !item.name.includes('\ufffd')
+              const file = item.type === 'file' && !item.name.includes('\ufffd')
               const formatted = item.type === 'file' ? size(item.size) : '—'
-              const roundedToLimit =
-                formatted === size(directory.max_file_bytes) && item.size !== directory.max_file_bytes
               const Icon = folder ? Folder : item.type === 'symlink' ? Link : File
               return (
                 <TableRow key={index}>
@@ -210,17 +206,12 @@ export function FileBrowser({
                   <TableCell
                     title={item.type === 'file' ? `${item.size.toLocaleString()} B` : undefined}
                   >
-                    {roundedToLimit && (tooLarge ? '> ' : '< ')}
                     {formatted}
                   </TableCell>
                   <TableCell>{dates.format(item.mtime_ns / 1e6)}</TableCell>
                   <TableCell className="font-mono text-xs">{item.mode}</TableCell>
                   <TableCell className="w-px max-md:w-auto">
-                    {tooLarge ? (
-                      <span title={t(...fileLimitMessage)} className="text-xs text-muted-foreground">
-                        {t('超过 32 MiB，请用 CLI 或 MCP', 'Over 32 MiB. Use CLI or MCP')}
-                      </span>
-                    ) : file ? (
+                    {file ? (
                       <Button
                         variant="ghost"
                         size="sm"

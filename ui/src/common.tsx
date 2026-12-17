@@ -11,9 +11,9 @@ export function useText() {
   return (zh: string, en: string) => (language === 'zh' ? zh : en)
 }
 
-export const fileLimitMessage = [
-  '文件超过 32 MiB，请使用 CLI 或 MCP。',
-  'File exceeds 32 MiB. Use the CLI or MCP.',
+export const logLimitMessage = [
+  '日志超过 32 MiB，可在文件浏览器中分页预览或下载。',
+  'Log exceeds 32 MiB. Open Files to preview it by page or download it.',
 ] as const
 
 export function SchoolLink({ path, children }: { path: string; children: ReactNode }) {

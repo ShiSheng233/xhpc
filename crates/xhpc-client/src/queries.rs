@@ -22,6 +22,21 @@ use xhpc_slurm::jobs::validate_job_id;
 const TIMEOUT: Option<Duration> = Some(Duration::from_secs(60));
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+pub enum QuerySource {
+    Client,
+    Dashboard { log_limit: u64 },
+}
+
+impl QuerySource {
+    pub fn log_limit(self) -> Option<u64> {
+        match self {
+            Self::Client => None,
+            Self::Dashboard { log_limit } => Some(log_limit),
+        }
+    }
+}
+
 pub struct Queries {
     login: Arc<Login>,
     groups: groups::Groups,

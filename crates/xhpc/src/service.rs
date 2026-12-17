@@ -6,8 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use xhpc_client::{
-    Login, Native, Plan, api::*, queries::Queries, terminal::Terminals,
-    transfer::Transfers as TransferManager, tunnel::Tunnels,
+    Login, Native, Plan,
+    api::*,
+    queries::{Queries, QuerySource},
+    terminal::Terminals,
+    transfer::Transfers as TransferManager,
+    tunnel::Tunnels,
 };
 use xhpc_config::Config;
 
@@ -108,14 +112,10 @@ impl Service {
         self.login.shutdown().await;
     }
     pub async fn call(&self, request: Request) -> Result<Value, String> {
-        self.call_with_read_limit(request, None).await
+        self.call_from(request, QuerySource::Client).await
     }
 
-    pub async fn call_with_read_limit(
-        &self,
-        request: Request,
-        max_file_bytes: Option<u64>,
-    ) -> Result<Value, String> {
+    pub async fn call_from(&self, request: Request, source: QuerySource) -> Result<Value, String> {
         if self.cancel.is_cancelled() {
             return Err("daemon shutting down".into());
         }
@@ -212,9 +212,9 @@ impl Service {
             Request::ProbeDtn => self.transfers.probe().await.map(|_| Value::Null),
             Request::Transfer(input) => self.transfers.start(input).await,
             Request::Transfers(input) => self.transfers.manage(input).await,
-            Request::Files(input) => self.queries.files(input, max_file_bytes).await,
+            Request::Files(input) => self.queries.files(input, source).await,
             Request::Edit(input) => self.transfers.edit(input).await,
-            Request::Jobs(input) => self.queries.jobs(input, max_file_bytes).await,
+            Request::Jobs(input) => self.queries.jobs(input, source).await,
             Request::Usage(input) => self.queries.usage(&input.id).await,
             Request::Why(input) => self.queries.why(&input.id).await,
             Request::Tunnel(input) => self.tunnels.manage(config, input).await,
@@ -223,7 +223,7 @@ impl Service {
                 .experiment_outputs(&group)
                 .await
                 .map(|paths| json!(paths)),
-            Request::Logs(input) => self.queries.logs(input, max_file_bytes).await,
+            Request::Logs(input) => self.queries.logs(input, source.log_limit()).await,
             Request::Resources(input) => self.queries.resources(input).await,
             Request::Sbatch(input) => self.queries.sbatch(input).await,
             Request::Scancel(input) => self.queries.scancel(input).await,

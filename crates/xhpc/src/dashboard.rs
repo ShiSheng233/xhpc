@@ -4,7 +4,7 @@ mod panels;
 #[cfg(native_tray)]
 mod transfer;
 
-const WEB_FILE_LIMIT: u64 = 32 * 1024 * 1024;
+const WEB_LOG_LIMIT: u64 = 32 * 1024 * 1024;
 
 use std::sync::Arc;
 

@@ -36,7 +36,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Skeleton } from '@/components/ui/skeleton'
-import { fileLimitMessage, Language, useText } from './common'
+import { Language, logLimitMessage, useText } from './common'
 import {
   useCluster,
   useView,
@@ -293,7 +293,7 @@ function Screen({ page, cluster, go, replace, auto, setAuto, switchLanguage, edi
               {error.status === 403
                 ? t('请从托盘重新打开看板。', 'Reopen the dashboard from the tray.')
                 : error.status === 413
-                  ? t(...fileLimitMessage)
+                  ? t(...logLimitMessage)
                   : error.message ||
                     (error.status
                       ? `HTTP ${error.status}`

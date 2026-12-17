@@ -74,7 +74,7 @@ def diagnostic(fd, size, limit):
 
 def read_file(action, path, offset, limit):
     maximum = int(sys.argv[5]) if sys.argv[5] else None
-    preview = action == 'read' and maximum is not None
+    preview = action == 'preview'
     if preview and os.path.realpath(path) != os.path.abspath(path):
         sys.exit('cannot preview a symbolic link')
     if not stat.S_ISREG(os.stat(path).st_mode):

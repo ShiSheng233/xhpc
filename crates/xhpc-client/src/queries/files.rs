@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
-use super::Queries;
+use super::{Queries, QuerySource};
 use crate::{
     Plan,
     api::{FileAction, Files},
@@ -15,6 +15,7 @@ pub(super) enum Read<'a> {
     List,
     Stat,
     File,
+    Preview,
     Log {
         id: &'a str,
         stream: &'a str,
@@ -38,6 +39,7 @@ impl Read<'_> {
             Read::List => ("list", 200, 1000),
             Read::Stat => ("stat", 1, 1),
             Read::File => ("read", DEFAULT_READ, MAX_READ),
+            Read::Preview => ("preview", DEFAULT_READ, MAX_READ),
             Read::Log {
                 diagnostic: true, ..
             } => ("diagnostic", 2048, 2048),
@@ -109,10 +111,11 @@ impl Queries {
         decode(&response, matches!(read, Read::File))
     }
 
-    pub async fn files(&self, input: Files, max_file_bytes: Option<u64>) -> Result<Value, String> {
+    pub async fn files(&self, input: Files, source: QuerySource) -> Result<Value, String> {
         let read = match input.action {
             FileAction::List => Read::List,
             FileAction::Stat => Read::Stat,
+            FileAction::Read if matches!(source, QuerySource::Dashboard { .. }) => Read::Preview,
             FileAction::Read => Read::File,
         };
         self.read_path(
@@ -120,7 +123,7 @@ impl Queries {
             &input.path,
             input.offset.unwrap_or_default(),
             input.limit,
-            max_file_bytes,
+            None,
         )
         .await
     }
@@ -172,19 +175,30 @@ mod tests {
     }
 
     #[test]
-    fn bounded_reads_check_the_whole_open_file_before_returning_any_page() {
+    fn large_files_allow_safe_preview_pages_but_keep_web_log_limits() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap().join("large.txt");
         let max = 32 * 1024 * 1024;
         let mut file = fs::File::create(&path).unwrap();
         file.write_all("a字b".as_bytes()).unwrap();
         file.set_len(max).unwrap();
-        let page = |offset| local_limited(Read::File, &path, offset, Some(2), Some(max)).unwrap();
+        assert_eq!(
+            local_limited(log(None), &path, 0, Some(1), Some(max)).unwrap()["text"],
+            "a"
+        );
+        file.set_len(max + 1).unwrap();
+        let page = |offset| local(Read::Preview, &path, offset, Some(2)).unwrap();
         assert_eq!(page(0)["text"], "a字");
         assert_eq!(page(2)["text"], "");
-        file.set_len(max + 1).unwrap();
+        assert_eq!(page(4)["binary"], true);
+        let link = path.with_file_name("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(
+            local(Read::Preview, &link, 0, None)
+                .unwrap_err()
+                .contains("symbolic link")
+        );
         for read in [
-            Read::File,
             log(None),
             Read::Log {
                 id: "75",

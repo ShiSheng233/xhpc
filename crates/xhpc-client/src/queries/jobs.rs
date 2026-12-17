@@ -6,7 +6,7 @@ use std::{
 use serde_json::{Value, json};
 use xhpc_slurm::jobs::{Job, merge_jobs, queue_jobs, validate_job_id};
 
-use super::{Queries, groups};
+use super::{Queries, QuerySource, groups};
 use crate::{Plan, api::Jobs};
 
 // Slurm annotates live IDs with time offsets and the dependency state. Only
@@ -83,7 +83,7 @@ impl Downstream {
     }
 }
 
-fn job_row(job: &Job, labels: &groups::Labels) -> Result<Value, String> {
+fn job_row(job: &Job, labels: &groups::Labels, dashboard_list: bool) -> Result<Value, String> {
     let mut row = serde_json::to_value(job).map_err(|e| e.to_string())?;
     let experiment = groups::experiment(labels, &job.id);
     if let Some(data) = experiment {
@@ -103,6 +103,16 @@ fn job_row(job: &Job, labels: &groups::Labels) -> Result<Value, String> {
             .map(|id| Value::String(id.into_owned()))
             .collect();
     }
+    // A running job may have cleared some or all of its prerequisites.
+    // Keep these graph edges distinct from Slurm's outstanding dependencies.
+    if dashboard_list
+        && let Some(requested) = experiment.and_then(|data| data.dependency.as_deref())
+        && Some(requested) != dependency
+    {
+        row["requested_upstream"] = upstream(&job.id, requested)
+            .map(|id| Value::String(id.into_owned()))
+            .collect();
+    }
     Ok(row)
 }
 
@@ -115,6 +125,7 @@ fn accounting_plan(
     input: &Jobs,
     labels: &groups::Labels,
     queue: &[Job],
+    include_groups: bool,
 ) -> Result<Option<Plan>, String> {
     if !input.ids.is_empty() {
         if !input.history {
@@ -125,13 +136,18 @@ fn accounting_plan(
         }
         return Plan::accounting(&input.ids).map(Some);
     }
-    if !input.history {
+    if !input.history && !include_groups {
         return Ok(None);
     }
-    if let Some(group) = &input.group {
+    if input.group.is_some() || !input.history {
         let ids: Vec<_> = labels
             .iter()
-            .filter(|(_, membership)| membership.group() == group)
+            .filter(|(_, membership)| {
+                input
+                    .group
+                    .as_deref()
+                    .is_none_or(|g| membership.group() == g)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         if ids.is_empty() {
@@ -142,8 +158,39 @@ fn accounting_plan(
     Plan::history().map(Some)
 }
 
+// Retain local submissions during the gap between squeue and sacct. An
+// expanded array already represents its parent, even if tasks were relabeled.
+fn retain_submissions(jobs: &mut Vec<Job>, labels: &groups::Labels, group: Option<&str>) {
+    if labels.is_empty() {
+        return;
+    }
+    let mut seen = HashSet::new();
+    for job in jobs.iter() {
+        seen.insert(job.id.as_str());
+        if let Some((parent, _)) = job.id.split_once('_') {
+            seen.insert(parent);
+        }
+    }
+    let missing: Vec<_> = labels
+        .iter()
+        .filter(|(id, member)| {
+            group.is_none_or(|g| member.group() == g) && !seen.contains(id.as_str())
+        })
+        .map(|(id, _)| id)
+        .collect();
+    jobs.extend(missing.into_iter().map(|id| Job {
+        id: id.clone(),
+        state: "UNKNOWN".into(),
+        reason: Some("Absent from squeue and not yet confirmed by sacct".into()),
+        ..Job::default()
+    }));
+}
+
 impl Queries {
-    pub async fn jobs(&self, input: Jobs, max_file_bytes: Option<u64>) -> Result<Value, String> {
+    pub async fn jobs(&self, input: Jobs, source: QuerySource) -> Result<Value, String> {
+        let dashboard_list =
+            matches!(source, QuerySource::Dashboard { .. }) && input.ids.is_empty();
+        let include_groups = dashboard_list && (!input.history || input.group.is_some());
         let plan = Plan::queue(&input.ids)?;
         plan.authorize(&self.login.config().permissions)?;
         if let Some(group) = input.group.as_deref() {
@@ -164,11 +211,14 @@ impl Queries {
         }
         let queue = queue_jobs(&self.query("squeue", plan).await?)?;
         let downstream = Downstream::from_queue(&queue);
-        let accounting = match accounting_plan(&input, &labels, &queue)? {
+        let accounting = match accounting_plan(&input, &labels, &queue, include_groups)? {
             Some(plan) => self.query("sacct", plan).await?,
             None => String::new(),
         };
         let mut jobs = merge_jobs(&input.ids, queue, &accounting)?;
+        if include_groups {
+            retain_submissions(&mut jobs, &labels, input.group.as_deref());
+        }
         jobs.retain_mut(|job| {
             let label = groups::label(&labels, &job.id);
             if input
@@ -230,11 +280,11 @@ impl Queries {
                     json!({"error":error.unwrap_or_else(|| "No detailed job record available from Slurm".into())})
                 };
                 if failure {
-                    self.diagnose(&job.id, &mut data, max_file_bytes).await;
+                    self.diagnose(&job.id, &mut data, source.log_limit()).await;
                 }
                 details = Some(data);
             }
-            let mut row = job_row(&job, &labels)?;
+            let mut row = job_row(&job, &labels, dashboard_list)?;
             if let Some(details) = details {
                 row["details"] = details;
             }
@@ -277,31 +327,73 @@ mod tests {
             state: "RUNNING".into(),
             ..Job::default()
         };
-        let row = job_row(&job, &labels).unwrap();
+        let row = job_row(&job, &labels, false).unwrap();
         assert_eq!(
             row["experiment"]["dependency"],
             "aftercorr:8:9?afterok:12_5"
         );
         assert!(row.get("upstream").is_none());
+        let graph = job_row(&job, &labels, true).unwrap();
+        assert_eq!(graph["requested_upstream"], json!(["8_02", "9_02", "12_5"]));
+        assert!(graph.get("upstream").is_none());
         job.state = "COMPLETED".into();
-        let row = job_row(&job, &labels).unwrap();
+        let row = job_row(&job, &labels, false).unwrap();
         assert_eq!(row["upstream"], json!(["8_02", "9_02", "12_5"]));
         assert!(row["dependency"].is_null());
         job.dependency = Some("afterok:17_04(unfulfilled):20,after:45+10?singleton".into());
         assert_eq!(
-            job_row(&job, &labels).unwrap()["upstream"],
+            job_row(&job, &labels, false).unwrap()["upstream"],
             json!(["17_04", "20", "45"])
         );
         job.state = "PENDING".into();
         job.dependency = Some("aftercorr:11:12_3".into());
         assert_eq!(
-            job_row(&job, &labels).unwrap()["upstream"],
+            job_row(&job, &labels, false).unwrap()["upstream"],
             json!(["11_02", "12_3"])
         );
         job.id = "101".into();
-        let row = job_row(&job, &labels).unwrap();
+        let row = job_row(&job, &labels, false).unwrap();
         assert_eq!(row["upstream"], json!(["11", "12_3"]));
         assert!(row.get("experiment").is_none());
+    }
+
+    #[test]
+    fn dashboard_keeps_groups_through_completion_and_accounting_gaps() {
+        let labels = serde_json::from_value(json!({
+            "8":"lab", "9":"lab", "10":"lab", "11":"other"
+        }))
+        .unwrap();
+        let queue = queue_jobs("10_2|RUNNING|||||\n12|PENDING|||||").unwrap();
+        let mut input = Jobs::default();
+        assert!(
+            accounting_plan(&input, &labels, &queue, false)
+                .unwrap()
+                .is_none()
+        );
+        let plan = accounting_plan(&input, &labels, &queue, true)
+            .unwrap()
+            .unwrap();
+        assert!(plan.preview().contains("--jobs 10,11,8,9"));
+        input.group = Some("lab".into());
+        let plan = accounting_plan(&input, &labels, &queue, true)
+            .unwrap()
+            .unwrap();
+        assert!(plan.preview().contains("--jobs 10,8,9"));
+        let mut jobs = merge_jobs(&[], queue, "8|COMPLETED||0:0|||\n10_2|PENDING|||||").unwrap();
+        retain_submissions(&mut jobs, &labels, Some("lab"));
+        let states: HashMap<_, _> = jobs
+            .iter()
+            .map(|j| (j.id.as_str(), j.state.as_str()))
+            .collect();
+        assert_eq!(
+            states,
+            HashMap::from([
+                ("8", "COMPLETED"),
+                ("9", "UNKNOWN"),
+                ("10_2", "RUNNING"),
+                ("12", "PENDING")
+            ])
+        );
     }
 
     #[test]
@@ -313,12 +405,14 @@ mod tests {
         };
         let labels = groups::Labels::new();
         assert!(
-            accounting_plan(&request, &labels, &queue)
+            accounting_plan(&request, &labels, &queue, false)
                 .unwrap()
                 .is_none()
         );
         request.ids.push("76".into());
-        let plan = accounting_plan(&request, &labels, &queue).unwrap().unwrap();
+        let plan = accounting_plan(&request, &labels, &queue, false)
+            .unwrap()
+            .unwrap();
         assert!(plan.preview().contains("--jobs 75_1,75_2,76"));
         let rows = merge_jobs(&request.ids, queue, "76|COMPLETED||1:0|||").unwrap();
         assert!(!failed(&rows[0]));

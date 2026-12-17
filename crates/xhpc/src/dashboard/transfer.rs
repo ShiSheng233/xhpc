@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tokio::sync::oneshot;
 use xhpc_client::api::{Direction, FileAction, Files, Request, Transfer};
 
-use super::{Dashboard, WEB_FILE_LIMIT, authorized, safe_text, valid_directory};
+use super::{Dashboard, authorized, safe_text, valid_directory};
 use crate::service::TransferPrompt;
 
 // The browser names only the remote side. The tray owns both local paths.
@@ -73,13 +73,6 @@ pub(super) async fn start(
         });
         match app.service.call(stat).await {
             Ok(meta) if meta["type"] != "file" => return StatusCode::BAD_REQUEST.into_response(),
-            Ok(meta)
-                if meta["size"]
-                    .as_u64()
-                    .is_none_or(|size| size > WEB_FILE_LIMIT) =>
-            {
-                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-            }
             Ok(_) => {}
             Err(message) => return (StatusCode::BAD_GATEWAY, message).into_response(),
         }
@@ -122,7 +115,7 @@ pub(super) async fn start(
             Direction::Push
         },
         single_file: true,
-        max_file_bytes: download.then_some(WEB_FILE_LIMIT),
+        max_file_bytes: None,
         local,
         remote,
         include: Vec::new(),

@@ -107,7 +107,6 @@ export interface Directory {
   next_offset: number
   eof: boolean
   transfer_host: string | null
-  max_file_bytes: number
 }
 
 export type Preview = { path: string; size: number; editable: boolean } & (

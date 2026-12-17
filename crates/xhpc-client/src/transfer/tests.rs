@@ -458,6 +458,34 @@ async fn edit_opens_full_file_and_detects_same_size_changes_and_binary_tails() {
 }
 
 #[tokio::test]
+async fn single_file_download_accepts_sources_over_32_mib() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let manager = Transfers::new(config(), &root.join("state"), None).unwrap();
+    let (client, server) = tokio::io::duplex(8192);
+    server::run(server, Fixture(root.clone())).await;
+    let session = SftpSession::new(client).await.unwrap();
+    let size = 32 * 1024 * 1024 + 1;
+    fs::File::create(root.join("note.txt"))
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let output = root.join("chosen");
+    let mut input = request(&output);
+    input.single_file = true;
+    input.dry_run = true;
+    let job = Job::new(manager.0.dir.clone(), record(input));
+    manager
+        .0
+        .prepare(&job, &session, policy::Filters::new(&job.input).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(job.view()["total"], size);
+    assert_eq!(job.view()["preview"][0], output.to_str().unwrap());
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn single_file_download_never_expands_a_directory_or_redirects_the_target() {
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

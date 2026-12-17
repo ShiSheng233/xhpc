@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { TableCell, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { fileLimitMessage, Grid, SchoolLink, Section, stateInfo, Status, useText } from './common'
+import { Grid, logLimitMessage, SchoolLink, Section, stateInfo, Status, useText } from './common'
 import type { Job, LogChunk, Navigate, Page, Section as Nav, Stream } from './api'
 import type { DependencyGraph, DependencyProps } from './dependencies'
 import { JobReport } from './report'
@@ -477,7 +477,7 @@ export function JobDetails({ job, campus, go, section }: {
         <Section key={log.stream} title={streams[log.stream]}>
           <code className="wrap-anywhere">{log.path}</code>
           <pre className="max-h-56 rounded-lg border p-4">
-            {log.too_large ? t(...fileLimitMessage) : log.error || log.text}
+            {log.too_large ? t(...logLimitMessage) : log.error || log.text}
           </pre>
         </Section>
       ))}
