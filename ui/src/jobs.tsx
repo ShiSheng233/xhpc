@@ -109,9 +109,10 @@ function ExperimentSummary({ value }: { value: Experiment }) {
   )
 }
 
-function GroupPicker({ group, groups, select }: {
+function GroupPicker({ group, groups, allowAll, select }: {
   group?: string
   groups: string[]
+  allowAll: boolean
   select: (name?: string) => void
 }) {
   const t = useText()
@@ -119,7 +120,9 @@ function GroupPicker({ group, groups, select }: {
   const [search, setSearch] = useState('')
   const keyword = search.trim().toLowerCase()
   const options = keyword ? groups.filter((name) => name.toLowerCase().includes(keyword)) : groups
-  const all = t('全部批次 / 实验', 'All groups / experiments')
+  const placeholder = allowAll
+    ? t('全部批次 / 实验', 'All groups / experiments')
+    : t('选择批次 / 实验', 'Select group / experiment')
   function choose(name?: string) {
     setOpen(false)
     if (name !== group) select(name)
@@ -132,7 +135,7 @@ function GroupPicker({ group, groups, select }: {
       }}>
         <Popover.Trigger asChild>
           <Button variant="outline" title={group} className="min-w-0 flex-1 justify-between sm:w-52">
-            <span className="truncate">{group || all}</span>
+            <span className="truncate">{group || placeholder}</span>
             <ChevronDown className="text-muted-foreground" />
           </Button>
         </Popover.Trigger>
@@ -164,8 +167,8 @@ function GroupPicker({ group, groups, select }: {
               }}
             />
             <div className="overflow-y-auto">
-              {!keyword && <Button variant="ghost" className="w-full justify-between" onClick={() => choose()}>
-                {all}{!group && <Check />}
+              {allowAll && !keyword && <Button variant="ghost" className="w-full justify-between" onClick={() => choose()}>
+                {placeholder}{!group && <Check />}
               </Button>}
               {options.map((name) => (
                 <Button key={name} variant="ghost" className="w-full justify-between" title={name} onClick={() => choose(name)}>
@@ -275,11 +278,35 @@ export const Jobs = memo(function Jobs({
     setRequestedPage(next)
     window.scrollTo(0, 0)
   }
+  const picker = (
+    <GroupPicker
+      group={group}
+      groups={groups ?? []}
+      allowAll={view === 'history'}
+      select={(name) => go(name ? { view, group: name } : { view })}
+    />
+  )
+  if (view === 'queue' && !group) {
+    if (!groups) return null
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        {groups.length > 0 && picker}
+        <p className="text-sm text-muted-foreground">
+          {groups.length
+            ? t('选择批次后查看作业状态和依赖图。', 'Select a group to see job states and dependencies.')
+            : t('本机暂无批次。提交时用 --group 指定批次。', 'No local groups yet. Use --group when submitting jobs.')}
+        </p>
+        <Button variant="link" onClick={() => go({ view: 'history' }, 'history')}>
+          {t('查看历史记录', 'View history')}
+        </Button>
+      </div>
+    )
+  }
   const lookup = t('输入作业号', 'Enter job ID')
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <GroupPicker group={group} groups={groups ?? []} select={(name) => go(name ? { view, group: name } : { view })} />
+        {picker}
         <div className="flex min-w-0 flex-1 gap-2 max-sm:basis-full sm:min-w-64">
           <Input
             type="search"

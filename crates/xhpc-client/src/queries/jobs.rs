@@ -125,7 +125,7 @@ fn accounting_plan(
     input: &Jobs,
     labels: &groups::Labels,
     queue: &[Job],
-    include_groups: bool,
+    dashboard_list: bool,
 ) -> Result<Option<Plan>, String> {
     if !input.ids.is_empty() {
         if !input.history {
@@ -136,18 +136,13 @@ fn accounting_plan(
         }
         return Plan::accounting(&input.ids).map(Some);
     }
-    if !input.history && !include_groups {
+    if !(input.history || dashboard_list && input.group.is_some()) {
         return Ok(None);
     }
-    if input.group.is_some() || !input.history {
+    if let Some(group) = &input.group {
         let ids: Vec<_> = labels
             .iter()
-            .filter(|(_, membership)| {
-                input
-                    .group
-                    .as_deref()
-                    .is_none_or(|g| membership.group() == g)
-            })
+            .filter(|(_, membership)| membership.group() == group)
             .map(|(id, _)| id.clone())
             .collect();
         if ids.is_empty() {
@@ -160,10 +155,7 @@ fn accounting_plan(
 
 // Retain local submissions during the gap between squeue and sacct. An
 // expanded array already represents its parent, even if tasks were relabeled.
-fn retain_submissions(jobs: &mut Vec<Job>, labels: &groups::Labels, group: Option<&str>) {
-    if labels.is_empty() {
-        return;
-    }
+fn retain_submissions(jobs: &mut Vec<Job>, labels: &groups::Labels, group: &str) {
     let mut seen = HashSet::new();
     for job in jobs.iter() {
         seen.insert(job.id.as_str());
@@ -173,9 +165,7 @@ fn retain_submissions(jobs: &mut Vec<Job>, labels: &groups::Labels, group: Optio
     }
     let missing: Vec<_> = labels
         .iter()
-        .filter(|(id, member)| {
-            group.is_none_or(|g| member.group() == g) && !seen.contains(id.as_str())
-        })
+        .filter(|(id, member)| member.group() == group && !seen.contains(id.as_str()))
         .map(|(id, _)| id)
         .collect();
     jobs.extend(missing.into_iter().map(|id| Job {
@@ -201,7 +191,6 @@ impl Queries {
     pub async fn jobs(&self, input: Jobs, source: QuerySource) -> Result<Value, String> {
         let dashboard_list =
             matches!(source, QuerySource::Dashboard { .. }) && input.ids.is_empty();
-        let include_groups = dashboard_list && (!input.history || input.group.is_some());
         let plan = Plan::queue(&input.ids)?;
         plan.authorize(&self.login.config().permissions)?;
         if let Some(group) = input.group.as_deref() {
@@ -213,6 +202,10 @@ impl Queries {
             return Ok(json!({"ids":input.ids, "group":group}));
         }
         let labels = self.groups.load().await?;
+        // The queue opens on the local group picker, before any SSH query.
+        if dashboard_list && !input.history && input.group.is_none() {
+            return Ok(job_list(Vec::new(), &labels, true));
+        }
         if let Some(group) = &input.group
             && !labels
                 .values()
@@ -222,13 +215,13 @@ impl Queries {
         }
         let queue = queue_jobs(&self.query("squeue", plan).await?)?;
         let downstream = Downstream::from_queue(&queue);
-        let accounting = match accounting_plan(&input, &labels, &queue, include_groups)? {
+        let accounting = match accounting_plan(&input, &labels, &queue, dashboard_list)? {
             Some(plan) => self.query("sacct", plan).await?,
             None => String::new(),
         };
         let mut jobs = merge_jobs(&input.ids, queue, &accounting)?;
-        if include_groups {
-            retain_submissions(&mut jobs, &labels, input.group.as_deref());
+        if dashboard_list && let Some(group) = &input.group {
+            retain_submissions(&mut jobs, &labels, group);
         }
         jobs.retain_mut(|job| {
             let label = groups::label(&labels, &job.id);
@@ -312,6 +305,26 @@ impl Queries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dashboard_queue_shows_only_local_groups_until_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = crate::Login::new(Default::default()).unwrap();
+        let queries = Queries::new(login.into(), dir.path()).unwrap();
+        let source = QuerySource::Dashboard {
+            log_limit: 1024,
+            directory: None,
+        };
+        let empty = queries.jobs(Jobs::default(), source.clone()).await.unwrap();
+        assert_eq!(empty, json!({"jobs":[], "groups":[]}));
+        queries
+            .groups
+            .assign(vec!["42".into()], "lab".into())
+            .await
+            .unwrap();
+        let data = queries.jobs(Jobs::default(), source).await.unwrap();
+        assert_eq!(data, json!({"jobs":[], "groups":["lab"]}));
+    }
 
     #[test]
     fn dashboard_lists_all_local_groups_even_when_no_jobs_match() {
@@ -397,17 +410,19 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        input.history = true;
         let plan = accounting_plan(&input, &labels, &queue, true)
             .unwrap()
             .unwrap();
-        assert!(plan.preview().contains("--jobs 10,11,8,9"));
+        assert!(plan.preview().contains("--starttime=now-7days"));
+        input.history = false;
         input.group = Some("lab".into());
         let plan = accounting_plan(&input, &labels, &queue, true)
             .unwrap()
             .unwrap();
         assert!(plan.preview().contains("--jobs 10,8,9"));
         let mut jobs = merge_jobs(&[], queue, "8|COMPLETED||0:0|||\n10_2|PENDING|||||").unwrap();
-        retain_submissions(&mut jobs, &labels, Some("lab"));
+        retain_submissions(&mut jobs, &labels, "lab");
         let states: HashMap<_, _> = jobs
             .iter()
             .map(|j| (j.id.as_str(), j.state.as_str()))
