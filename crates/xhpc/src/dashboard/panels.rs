@@ -50,6 +50,23 @@ pub(super) enum View {
     Transfers {},
 }
 
+fn edit_blocked(data: &Value, permissions: &xhpc_config::Permissions) -> Option<&'static str> {
+    use xhpc_client::transfer::{EDIT_LIMIT, edit_allowed};
+    if data["binary"] == true {
+        Some("binary")
+    } else if data["size"].as_u64().is_none_or(|n| n > EDIT_LIMIT) {
+        Some("size")
+    } else if !data["path"].as_str().is_some_and(edit_allowed) {
+        Some("path")
+    } else if !permissions.transfer {
+        Some("transfer")
+    } else if !permissions.can_edit() {
+        Some("edit")
+    } else {
+        None
+    }
+}
+
 impl View {
     pub(super) async fn load(self, service: &Service) -> Result<Value, String> {
         let history = matches!(self, Self::History { .. });
@@ -160,12 +177,7 @@ impl View {
             )
             .await?;
         if preview {
-            use xhpc_client::transfer::{EDIT_LIMIT, edit_allowed};
-            data["editable"] = (service.can_edit()
-                && data["binary"] != true
-                && data["size"].as_u64().is_some_and(|n| n <= EDIT_LIMIT)
-                && data["path"].as_str().is_some_and(edit_allowed))
-            .into();
+            data["edit_blocked"] = edit_blocked(&data, &service.config().permissions).into();
         }
         if files {
             #[cfg(native_tray)]
@@ -181,6 +193,24 @@ impl View {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_explains_read_only_files_and_allows_text_at_the_edit_limit() {
+        let mut permissions = xhpc_config::Permissions::default();
+        let mut file = json!({"path":"/lab/example.py", "size":xhpc_client::transfer::EDIT_LIMIT});
+        assert_eq!(edit_blocked(&file, &permissions), Some("transfer"));
+        permissions.transfer = true;
+        assert_eq!(edit_blocked(&file, &permissions), Some("edit"));
+        permissions.edit = true;
+        assert_eq!(edit_blocked(&file, &permissions), None);
+        file["size"] = (xhpc_client::transfer::EDIT_LIMIT + 1).into();
+        assert_eq!(edit_blocked(&file, &permissions), Some("size"));
+        file["size"] = 0.into();
+        file["path"] = "/lab/FYP/main/outputs/file".into();
+        assert_eq!(edit_blocked(&file, &permissions), Some("path"));
+        file["binary"] = true.into();
+        assert_eq!(edit_blocked(&file, &permissions), Some("binary"));
+    }
 
     #[test]
     fn browser_queries_cannot_assign_a_batch_or_resume_a_transfer() {

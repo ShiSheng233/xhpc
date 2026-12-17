@@ -311,19 +311,41 @@ export function FilePreview({
         <code className="wrap-anywhere">{value.path}</code>
         <div className="flex items-center gap-3">
           <span className="text-sm text-muted-foreground">{size(value.size)}</span>
-          {value.editable && !value.binary && (
-            <Button onClick={() => editor.setStatus('clean')}>
+          {!value.binary && (
+            <Button disabled={value.edit_blocked !== null} onClick={() => editor.setStatus('clean')}>
               <Pencil />
               {t('编辑', 'Edit')}
             </Button>
           )}
         </div>
       </div>
+      {value.edit_blocked === 'size' && (
+        <p className="text-sm text-muted-foreground">
+          {t('超过 2 MiB，仅支持预览', 'Over 2 MiB. Preview only.')}
+        </p>
+      )}
+      {value.edit_blocked === 'path' && (
+        <p className="text-sm text-muted-foreground">
+          {t('此路径不允许编辑', 'Editing is restricted at this path.')}
+        </p>
+      )}
+      {(value.edit_blocked === 'transfer' || value.edit_blocked === 'edit') && (
+        <details className="space-y-2 text-sm text-muted-foreground">
+          <summary className="cursor-pointer hover:text-foreground">
+            {value.edit_blocked === 'transfer'
+              ? t('未开启传输权限', 'Transfers are disabled')
+              : t('未开启编辑权限', 'Editing is disabled')}
+          </summary>
+          <p>{t('在 config.toml 的 [permissions] 下启用以下权限，然后重启 xhpc 后台服务。',
+            'Enable these permissions under [permissions] in config.toml, then restart the xhpc daemon.')}</p>
+          <pre className="rounded-lg bg-muted p-3">{value.edit_blocked === 'transfer' && 'transfer = true\n'}edit = true</pre>
+        </details>
+      )}
       {value.binary ? (
         <p>
           {t(
-            '仅支持预览 UTF-8 文本，请下载后查看。',
-            'Only UTF-8 text can be previewed. Download this file to open it.',
+            '仅支持预览 UTF-8 文本，请下载查看。',
+            'Only UTF-8 text can be previewed. Download to view.',
           )}
         </p>
       ) : (

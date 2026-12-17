@@ -109,7 +109,11 @@ export interface Directory {
   transfer_host: string | null
 }
 
-export type Preview = { path: string; size: number; editable: boolean } & (
+export type Preview = {
+  path: string
+  size: number
+  edit_blocked: 'binary' | 'size' | 'path' | 'transfer' | 'edit' | null
+} & (
   { binary: true } | { binary?: false; text: string; page_size: number }
 )
 
