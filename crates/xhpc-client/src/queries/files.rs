@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Queries, QuerySource};
+use super::{MAX_OUTPUT, Queries, QuerySource, TIMEOUT, check_query};
 use crate::{
     Plan,
     api::{FileAction, Files},
@@ -70,8 +70,8 @@ impl Read<'_> {
         if offset > i64::MAX as u64 - limit as u64 {
             return Err("offset exceeds the remote file range".into());
         }
-        let mut args =
-            Vec::from(["python3", "-I", "-S", "-c", READER, action, path].map(String::from));
+        // Keep the script out of OpenSSH's size-limited multiplexing request.
+        let mut args = Vec::from(["python3", "-I", "-S", "-", action, path].map(String::from));
         args.extend([
             offset.to_string(),
             limit.to_string(),
@@ -128,8 +128,12 @@ impl Queries {
         max_file_bytes: Option<u64>,
     ) -> Result<Value, String> {
         let plan = Plan::query(&read.argv(path, offset, limit, max_file_bytes)?)?;
-        let response = self.query("remote file read", plan).await?;
-        decode(&response, matches!(read, Read::File))
+        let output = self
+            .login
+            .run(&plan, Some(READER.as_bytes()), TIMEOUT, MAX_OUTPUT)
+            .await?;
+        check_query("remote file read", &output)?;
+        decode(&output.stdout, matches!(read, Read::File))
     }
 
     pub async fn files(&self, input: Files, source: QuerySource) -> Result<Value, String> {
@@ -156,7 +160,12 @@ impl Queries {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::{fs, io::Write, path::Path, process::Command};
+    use std::{
+        fs,
+        io::Write,
+        path::Path,
+        process::{Command, Stdio},
+    };
 
     fn local(
         read: Read<'_>,
@@ -175,11 +184,21 @@ mod tests {
         max_file_bytes: Option<u64>,
     ) -> Result<Value, String> {
         let args = read.argv(path.to_str().unwrap(), offset, limit, max_file_bytes)?;
-        let output = Command::new(&args[0])
+        let mut child = Command::new(&args[0])
             .args(&args[1..])
             .current_dir(path.parent().unwrap())
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(READER.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
         if !output.status.success() {
             return Err(String::from_utf8(output.stderr).unwrap());
         }
