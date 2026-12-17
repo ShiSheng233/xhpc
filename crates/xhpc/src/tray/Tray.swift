@@ -152,18 +152,22 @@ private struct NotificationSettings: Encodable, Equatable {
     @MainActor func edit() -> Self? {
         let alert = NSAlert()
         alert.messageText = "Notifications"
-        alert.informativeText = "Watch for job starts, completions, failures and impossible dependencies until you quit. Enter job IDs or a group, or leave both blank. Jobs check the cluster every minute and quota every 15 minutes."
+        alert.informativeText = "Track job starts, completions, failures and broken dependencies."
         let jobs = NSTextField(string: ids.joined(separator: ", "))
-        jobs.placeholderString = "Job IDs, e.g. 42, 43_1 (use task IDs for arrays)"
+        jobs.placeholderString = "Job or array task IDs (e.g. 42, 43_1)"
         jobs.setAccessibilityLabel("Job IDs")
         let label = NSTextField(string: group ?? "")
-        label.placeholderString = "Group name"
+        label.placeholderString = "Or a group name"
         label.setAccessibilityLabel("Group name")
         let completed = NSButton(checkboxWithTitle: "Transfer completions", target: nil, action: nil)
         completed.state = transfers ? .on : .off
-        let low = NSButton(checkboxWithTitle: "Low quota (90% of storage or files used)", target: nil, action: nil)
+        let low = NSButton(checkboxWithTitle: "Storage or file count at 90%", target: nil, action: nil)
         low.state = quota ? .on : .off
-        let fields = NSStackView(views: [jobs, label, completed, low])
+        let note = NSTextField(labelWithString: "Jobs checked every minute · Quota every 15 minutes\nNotifications stop when you quit.")
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.textColor = .secondaryLabelColor
+        note.maximumNumberOfLines = 2
+        let fields = NSStackView(views: [jobs, label, completed, low, note])
         fields.orientation = .vertical
         fields.alignment = .leading
         fields.spacing = 10
@@ -183,7 +187,7 @@ private struct NotificationSettings: Encodable, Equatable {
                 guard (ids.isEmpty || group.isEmpty),
                       ids.allSatisfy({ $0.range(of: "^[0-9]+(_[0-9]+)?$", options: .regularExpression) != nil }),
                       group.rangeOfCharacter(from: .controlCharacters) == nil else {
-                    alert.informativeText = "Use numeric job IDs separated by commas or spaces (for example 42, 43_1), or a single group name without control characters."
+                    alert.informativeText = "Enter job IDs separated by commas or spaces, or one group name. Leave both blank to skip job alerts."
                     continue
                 }
                 return Self(ids: ids, group: group.isEmpty ? nil : group,
