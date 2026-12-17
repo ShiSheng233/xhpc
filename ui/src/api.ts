@@ -67,6 +67,7 @@ export interface Job {
   }
   exit_code?: string
   upstream?: string[]
+  requested_upstream?: string[]
   downstream?: string[]
   array_tasks?: string[]
   details?: {
@@ -127,6 +128,7 @@ export type Data =
   | { view: 'preview'; value: Preview }
 
 const token = location.hash.slice(1)
+const jobIds = new Intl.Collator('en', { numeric: true })
 history.replaceState(0, '', '/')
 const interval = {
   overview: 5,
@@ -275,6 +277,9 @@ export function useView(query: Query, auto: boolean, pause: () => void, editing:
         }
         const value = await response.json()
         if (controller.signal.aborted) return
+        if (query.view === 'queue' || query.view === 'history') {
+          value.sort((a: Job, b: Job) => jobIds.compare(b.id, a.id))
+        }
         if (query.view === 'logs') {
           log.current = appendLog(log.current, value)
           setData({ view: 'logs', value: log.current })

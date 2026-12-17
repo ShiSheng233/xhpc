@@ -7,6 +7,7 @@ import { stateInfo, Status, useText } from './common'
 export interface DependencyProps {
   source: Job | Job[]
   jobs?: Job[]
+  complete?: boolean
   go: Navigate
 }
 
@@ -15,7 +16,7 @@ const maxEdges = 64
 const width = 176
 const height = 84
 
-function arrange(source: Job | Job[], jobs: Job[] | undefined, mobile: boolean) {
+function arrange(source: Job | Job[], jobs: Job[] | undefined, mobile: boolean, complete: boolean) {
   const rows = Array.isArray(source) ? source : [source]
   const graph = new Graph<GraphLabel, NodeLabel & { job?: Job }, EdgeLabel>()
     .setGraph({
@@ -30,15 +31,19 @@ function arrange(source: Job | Job[], jobs: Job[] | undefined, mobile: boolean) 
 
   function connect(from: string, to: string) {
     if (graph.hasEdge(from, to)) return true
-    const extra = Number(!graph.hasNode(from)) + Number(from !== to && !graph.hasNode(to))
-    if (graph.nodeCount() + extra > maxNodes || graph.edgeCount() >= maxEdges) return false
+    if (!complete) {
+      const extra = Number(!graph.hasNode(from)) + Number(from !== to && !graph.hasNode(to))
+      if (graph.nodeCount() + extra > maxNodes || graph.edgeCount() >= maxEdges) return false
+    }
     graph.setEdge(from, to)
     return true
   }
 
   // Alternate sides so a long list of prerequisites cannot hide all dependents.
   let partial = false
-  for (const { id, upstream = [], downstream = [] } of rows) {
+  for (const { id, upstream: live = [], requested_upstream, downstream = [] } of rows) {
+    if (complete) graph.setNode(id)
+    const upstream = requested_upstream ? live.concat(requested_upstream) : live
     for (let i = 0; i < upstream.length || i < downstream.length; i++) {
       if (
         (i < upstream.length && !connect(upstream[i], id)) ||
@@ -63,12 +68,15 @@ function arrange(source: Job | Job[], jobs: Job[] | undefined, mobile: boolean) 
   return { graph, nodes, partial }
 }
 
-export function DependencyGraph({ source, jobs, go }: DependencyProps) {
+export function DependencyGraph({ source, jobs, go, complete = false }: DependencyProps) {
   const t = useText()
   const mobile = useIsMobile()
   const arrow = useId()
   const viewport = useRef<HTMLDivElement>(null)
-  const { graph, nodes, partial } = useMemo(() => arrange(source, jobs, mobile), [source, jobs, mobile])
+  const { graph, nodes, partial } = useMemo(
+    () => arrange(source, jobs, mobile, complete),
+    [source, jobs, mobile, complete],
+  )
   const current = Array.isArray(source) ? undefined : source.id
   const anchor = graph.node(current ?? nodes[0])
   useLayoutEffect(() => {
@@ -82,29 +90,20 @@ export function DependencyGraph({ source, jobs, go }: DependencyProps) {
     `${nodes.length} ${nodes.length === 1 ? 'job' : 'jobs'}, ${graph.edgeCount()} ${graph.edgeCount() === 1 ? 'link' : 'links'}`,
   )
   const scope = current
-    ? t('此作业的直接依赖', 'Direct links for this job')
-    : t('本页作业的直接依赖', 'Direct links for jobs on this page')
+    ? t('直接依赖', 'Direct dependencies')
+    : complete
+      ? t('全部关联作业', 'All related jobs')
+      : t('本页作业', 'Jobs on this page')
   const unloaded = t('未加载状态', 'State not loaded')
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <p>
-          {scope} ·{' '}
-          {t(
-            '箭头从上游指向下游，具体条件见依赖表达式。',
-            'Arrows point downstream. See dependency expressions for conditions.',
-          )}
-        </p>
+        <span>{scope}</span>
         <span>{count}</span>
       </div>
       {partial && (
         <p role="status" className="text-sm">
-          {current
-            ? t('图中仅显示部分依赖。其余关联作业见下方列表。', 'Partial graph. See the lists below for more jobs.')
-            : t(
-                '图中仅显示部分依赖。请打开作业详情查看关联作业列表。',
-                'Partial graph. Open a job to see its related jobs.',
-              )}
+          {t('仅显示部分依赖', 'Only some dependencies are shown.')}
         </p>
       )}
       <div

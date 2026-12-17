@@ -168,6 +168,8 @@ export function Jobs({
     () => (pages > 1 ? matches?.slice(start, start + pageSize) : matches),
     [matches, pages, start, pageSize],
   )
+  const complete = !!group || !!keyword
+  const graphJobs = group ? jobs : keyword ? matches : rows
   useLayoutEffect(() => {
     if (!matches) return
     page.historyPage = current
@@ -177,7 +179,7 @@ export function Jobs({
     setRequestedPage(next)
     window.scrollTo(0, 0)
   }
-  const lookup = by === 'id' ? t('输入作业号', 'Enter job ID') : t('输入批次名称', 'Enter group')
+  const lookup = by === 'id' ? t('输入作业号', 'Enter job ID') : t('输入批次或实验名称', 'Enter group or experiment')
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -228,7 +230,7 @@ export function Jobs({
             onChange={(e) => setBy(e.target.value)}
           >
             <NativeSelectOption value="id">{t('作业号', 'Job ID')}</NativeSelectOption>
-            <NativeSelectOption value="group">{t('批次', 'Group')}</NativeSelectOption>
+            <NativeSelectOption value="group">{t('批次 / 实验', 'Group / Experiment')}</NativeSelectOption>
           </NativeSelect>
           <Input
             required
@@ -250,8 +252,10 @@ export function Jobs({
           <X />
         </Button>
       )}
-      {rows?.some((row) => row.upstream?.length || row.downstream?.length) && (
-        <Dependencies source={rows} jobs={jobs} go={go} />
+      {graphJobs && graphJobs.length > 0 && (complete || graphJobs.some(
+        (row) => row.upstream?.length || row.downstream?.length || row.requested_upstream?.length,
+      )) && (
+        <Dependencies source={graphJobs} jobs={jobs} go={go} complete={complete} />
       )}
       {jobs && rows && (
         <Grid
